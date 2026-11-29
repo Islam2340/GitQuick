@@ -3,12 +3,17 @@ package com.gitquick.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.HashSet;
+import java.util.Set;
+
 public class PrefsManager {
     private static final String PREFS_NAME = "gitquick_prefs";
     private static final String KEY_TOKEN = "github_token";
     private static final String KEY_LAST_REPO = "last_repo";
     private static final String KEY_SELF_REPO = "self_repo";
     private static final String KEY_INSTALLED_RUN_ID = "installed_run_id";
+    private static final String KEY_THEME_MODE = "theme_mode"; // 1 = светлая (бумага), 2 = тёмная (тактильный)
+    private static final String KEY_PINNED_REPOS = "pinned_repos";
 
     private final SharedPreferences prefs;
 
@@ -50,5 +55,35 @@ public class PrefsManager {
 
     public long getInstalledRunId() {
         return prefs.getLong(KEY_INSTALLED_RUN_ID, -1L);
+    }
+
+    public void saveThemeMode(int mode) {
+        prefs.edit().putInt(KEY_THEME_MODE, mode).apply();
+    }
+
+    public int getThemeMode() {
+        return prefs.getInt(KEY_THEME_MODE, 2); // По умолчанию тёмная (Тактильный)
+    }
+
+    public Set<String> getPinnedRepos() {
+        return new HashSet<>(prefs.getStringSet(KEY_PINNED_REPOS, new HashSet<>()));
+    }
+
+    public boolean isPinned(String repoFullName) {
+        return getPinnedRepos().contains(repoFullName);
+    }
+
+    public boolean togglePinRepo(String repoFullName) {
+        Set<String> pinned = getPinnedRepos();
+        boolean nowPinned;
+        if (pinned.contains(repoFullName)) {
+            pinned.remove(repoFullName);
+            nowPinned = false;
+        } else {
+            pinned.add(repoFullName);
+            nowPinned = true;
+        }
+        prefs.edit().putStringSet(KEY_PINNED_REPOS, pinned).apply();
+        return nowPinned;
     }
 }
