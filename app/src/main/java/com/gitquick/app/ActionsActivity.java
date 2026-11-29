@@ -33,7 +33,7 @@ public class ActionsActivity extends AppCompatActivity {
     private String repo;
 
     private TextView tvTitle, tvActiveBuildTitle, tvActiveBuildSub;
-    private Button btnRefreshActions;
+    private Button btnRunWorkflow, btnRefreshActions;
     private LinearLayout layoutActiveBuild;
     private View vPulseRing;
     private ProgressBar progressBar, pbRingSpinner, pbBuildActivity;
@@ -57,6 +57,7 @@ public class ActionsActivity extends AppCompatActivity {
         tvTitle = findViewById(R.id.tvTitle);
         tvActiveBuildTitle = findViewById(R.id.tvActiveBuildTitle);
         tvActiveBuildSub = findViewById(R.id.tvActiveBuildSub);
+        btnRunWorkflow = findViewById(R.id.btnRunWorkflow);
         btnRefreshActions = findViewById(R.id.btnRefreshActions);
         layoutActiveBuild = findViewById(R.id.layoutActiveBuild);
         vPulseRing = findViewById(R.id.vPulseRing);
@@ -71,6 +72,7 @@ public class ActionsActivity extends AppCompatActivity {
         recyclerView.setLayoutManager(new LinearLayoutManager(this));
         recyclerView.setAdapter(adapter);
 
+        btnRunWorkflow.setOnClickListener(v -> triggerLatestWorkflow());
         btnRefreshActions.setOnClickListener(v -> loadRuns(false));
 
         setupPulseAnimation();
@@ -96,6 +98,38 @@ public class ActionsActivity extends AppCompatActivity {
     protected void onDestroy() {
         stopAutoPollAndAnimation();
         super.onDestroy();
+    }
+
+    private void triggerLatestWorkflow() {
+        if (runs.isEmpty() || runs.get(0).workflowId == 0L) {
+            Toast.makeText(this, "Сначала должен быть хотя бы один запуск workflow", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        GitHubApi.WorkflowRun latest = runs.get(0);
+        String branch = (latest.headBranch == null || latest.headBranch.isEmpty()) ? "main" : latest.headBranch;
+
+        new AlertDialog.Builder(this)
+                .setTitle("Запустить сборку?")
+                .setMessage("Workflow: " + latest.name + "\nВетка: " + branch)
+                .setPositiveButton("Запустить", (d, w) -> {
+                    progressBar.setVisibility(View.VISIBLE);
+                    api.triggerWorkflowDispatch(repo, latest.workflowId, branch, new GitHubApi.Callback<Void>() {
+                        @Override
+                        public void onSuccess(Void result) {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this, "Сборка поставлена в очередь", Toast.LENGTH_SHORT).show();
+                            pollHandler.postDelayed(() -> loadRuns(true), 2000L);
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     private void setupPulseAnimation() {
