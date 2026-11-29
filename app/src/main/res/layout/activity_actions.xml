@@ -21,21 +21,34 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="Actions"
-            android:textSize="15sp"
+            android:textSize="14sp"
             android:textStyle="bold"
             android:textColor="@color/text_primary"
             android:singleLine="true"
             android:ellipsize="end" />
 
         <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnRunWorkflow"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginEnd="6dp"
+            android:paddingHorizontal="10dp"
+            android:background="@drawable/bg_btn_primary"
+            android:text="▶ Сборка"
+            android:textAllCaps="false"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="@color/btn_primary_text" />
+
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnRefreshActions"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
-            android:paddingHorizontal="12dp"
+            android:paddingHorizontal="10dp"
             android:background="@drawable/bg_btn_secondary"
-            android:text="↻ Обновить"
+            android:text="↻"
             android:textAllCaps="false"
-            android:textSize="12sp"
+            android:textSize="14sp"
             android:textColor="@color/btn_sec_text" />
     </LinearLayout>
 
