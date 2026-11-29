@@ -1,11 +1,6 @@
 package com.gitquick.app;
 
-import android.content.ContentValues;
-import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
-import android.provider.MediaStore;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -22,13 +17,12 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 
 public class ActionsActivity extends AppCompatActivity {
 
+    private PrefsManager prefs;
     private GitHubApi api;
     private String repo;
 
@@ -43,7 +37,8 @@ public class ActionsActivity extends AppCompatActivity {
         setContentView(R.layout.activity_actions);
 
         repo = getIntent().getStringExtra("repo");
-        api = new GitHubApi(new PrefsManager(this).getToken());
+        prefs = new PrefsManager(this);
+        api = new GitHubApi(prefs.getToken());
 
         TextView tvTitle = findViewById(R.id.tvActionsTitle);
         Button btnRefresh = findViewById(R.id.btnRefreshActions);
@@ -90,14 +85,18 @@ public class ActionsActivity extends AppCompatActivity {
                     Toast.makeText(ActionsActivity.this, "Артефактов нет", Toast.LENGTH_SHORT).show();
                     return;
                 }
+                if (list.size() == 1) {
+                    downloadAndInstall(list.get(0), run.id);
+                    return;
+                }
                 String[] names = new String[list.size()];
                 for (int i = 0; i < list.size(); i++) {
                     long kb = list.get(i).sizeBytes / 1024;
                     names[i] = list.get(i).name + " (" + kb + " КБ)";
                 }
                 new AlertDialog.Builder(ActionsActivity.this)
-                        .setTitle("Скачать артефакт (.zip)")
-                        .setItems(names, (d, which) -> downloadArtifact(list.get(which)))
+                        .setTitle("Установить APK из артефакта")
+                        .setItems(names, (d, which) -> downloadAndInstall(list.get(which), run.id))
                         .show();
             }
 
@@ -109,15 +108,17 @@ public class ActionsActivity extends AppCompatActivity {
         });
     }
 
-    private void downloadArtifact(GitHubApi.ArtifactItem artifact) {
+    private void downloadAndInstall(GitHubApi.ArtifactItem artifact, long runId) {
         progressBar.setVisibility(View.VISIBLE);
-        File tempFile = new File(getCacheDir(), artifact.name + ".zip");
-        api.downloadArtifact(artifact.downloadUrl, tempFile, new GitHubApi.Callback<File>() {
+        File tempZip = new File(getCacheDir(), artifact.name + ".zip");
+        api.downloadArtifact(artifact.downloadUrl, tempZip, new GitHubApi.Callback<File>() {
             @Override
             public void onSuccess(File file) {
                 progressBar.setVisibility(View.GONE);
-                String savedPath = saveToDownloads(file, artifact.name + ".zip");
-                Toast.makeText(ActionsActivity.this, "Сохранено: " + savedPath, Toast.LENGTH_LONG).show();
+                boolean ok = ApkInstaller.installFromZip(ActionsActivity.this, file);
+                if (ok && repo.equalsIgnoreCase(prefs.getSelfRepo())) {
+                    prefs.saveInstalledRunId(runId);
+                }
             }
 
             @Override
@@ -126,30 +127,6 @@ public class ActionsActivity extends AppCompatActivity {
                 Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
             }
         });
-    }
-
-    private String saveToDownloads(File src, String fileName) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ContentValues cv = new ContentValues();
-                cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
-                cv.put(MediaStore.Downloads.MIME_TYPE, "application/zip");
-                cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-                if (uri != null) {
-                    try (FileInputStream in = new FileInputStream(src);
-                         OutputStream out = getContentResolver().openOutputStream(uri)) {
-                        byte[] buf = new byte[8192];
-                        int len;
-                        while ((len = in.read(buf)) != -1) out.write(buf, 0, len);
-                    }
-                    return "Downloads/" + fileName;
-                }
-            }
-            return src.getAbsolutePath();
-        } catch (Exception e) {
-            return src.getAbsolutePath();
-        }
     }
 
     class RunsAdapter extends RecyclerView.Adapter<RunsAdapter.VH> {
