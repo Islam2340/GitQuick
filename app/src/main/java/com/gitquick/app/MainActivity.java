@@ -11,11 +11,13 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Parcelable;
 import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -44,7 +46,11 @@ import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -63,6 +69,9 @@ public class MainActivity extends AppCompatActivity {
     private ProgressBar progressBar, pbBuild;
     private RecyclerView recyclerView, recyclerTree;
 
+    private LinearLayoutManager listLayoutManager;
+    private LinearLayoutManager treeLayoutManager;
+
     private String currentRepo = null;
     private String currentPath = "";
 
@@ -70,8 +79,18 @@ public class MainActivity extends AppCompatActivity {
     private final List<RowData> rows = new ArrayList<>();
     private SimpleAdapter adapter;
 
-    private final List<String> treeFolders = new ArrayList<>();
+    // Дерево папок: все папки + отображаемые (с учётом свёрнутых) + набор свёрнутых путей
+    private final List<String> allRepoFolders = new ArrayList<>();
+    private final List<String> visibleTreeFolders = new ArrayList<>();
+    private final Set<String> collapsedFolders = new HashSet<>();
     private TreeAdapter treeAdapter;
+
+    // Сохранение позиции прокрутки по ключу ("repos" или "repo:path")
+    private final Map<String, Parcelable> scrollStates = new HashMap<>();
+
+    // Множественный выбор файлов и папок
+    private boolean selectionMode = false;
+    private final Set<String> selectedPaths = new LinkedHashSet<>();
 
     private final List<Uri> sharedUris = new ArrayList<>();
     private String sharedText = null;
@@ -144,26 +163,50 @@ public class MainActivity extends AppCompatActivity {
         recyclerView = findViewById(R.id.recyclerView);
         recyclerTree = findViewById(R.id.recyclerTree);
 
+        listLayoutManager = new LinearLayoutManager(this);
         adapter = new SimpleAdapter();
-        recyclerView.setLayoutManager(new LinearLayoutManager(this));
+        recyclerView.setLayoutManager(listLayoutManager);
         recyclerView.setAdapter(adapter);
 
+        treeLayoutManager = new LinearLayoutManager(this);
         treeAdapter = new TreeAdapter();
-        recyclerTree.setLayoutManager(new LinearLayoutManager(this));
+        recyclerTree.setLayoutManager(treeLayoutManager);
         recyclerTree.setAdapter(treeAdapter);
 
         btnMenu.setOnClickListener(v -> drawerLayout.openDrawer(GravityCompat.START));
         btnAllRepos.setOnClickListener(v -> {
             drawerLayout.closeDrawer(GravityCompat.START);
+            exitSelectionMode();
             loadRepos();
         });
         btnTheme.setOnClickListener(v -> toggleTheme());
         btnToken.setOnClickListener(v -> showTokenDialog());
         btnRefresh.setOnClickListener(v -> reloadCurrent());
         btnSelfUpdate.setOnClickListener(v -> startSelfUpdateFlow());
-        btnBack.setOnClickListener(v -> goBackOneLevel());
-        btnPickFile.setOnClickListener(v -> multiFilePicker.launch(new String[]{"*/*"}));
-        btnCreate.setOnClickListener(v -> showCreateMenuDialog());
+
+        btnBack.setOnClickListener(v -> {
+            if (selectionMode) {
+                exitSelectionMode();
+            } else {
+                goBackOneLevel();
+            }
+        });
+
+        btnPickFile.setOnClickListener(v -> {
+            if (selectionMode) {
+                showBatchMoveDialog();
+            } else {
+                multiFilePicker.launch(new String[]{"*/*"});
+            }
+        });
+
+        btnCreate.setOnClickListener(v -> {
+            if (selectionMode) {
+                confirmBatchDelete();
+            } else {
+                showCreateMenuDialog();
+            }
+        });
 
         etSearchRepo.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -190,6 +233,8 @@ public class MainActivity extends AppCompatActivity {
             public void handleOnBackPressed() {
                 if (drawerLayout.isDrawerOpen(GravityCompat.START)) {
                     drawerLayout.closeDrawer(GravityCompat.START);
+                } else if (selectionMode) {
+                    exitSelectionMode();
                 } else if (currentRepo != null) {
                     goBackOneLevel();
                 } else {
@@ -218,6 +263,29 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void hapticLight(View v) {
+        if (v != null) {
+            v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+        }
+    }
+
+    private String currentScrollKey() {
+        return currentRepo == null ? "repos" : (currentRepo + ":" + currentPath);
+    }
+
+    private void saveScrollPosition() {
+        if (listLayoutManager != null) {
+            scrollStates.put(currentScrollKey(), listLayoutManager.onSaveInstanceState());
+        }
+    }
+
+    private void restoreScrollPosition() {
+        Parcelable state = scrollStates.get(currentScrollKey());
+        if (state != null && listLayoutManager != null) {
+            recyclerView.post(() -> listLayoutManager.onRestoreInstanceState(state));
+        }
+    }
+
     private void applySavedTheme() {
         int mode = prefs.getThemeMode();
         int target = (mode == 1)
@@ -229,6 +297,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void toggleTheme() {
+        saveScrollPosition();
         int next = (prefs.getThemeMode() == 1) ? 2 : 1;
         prefs.saveThemeMode(next);
         AppCompatDelegate.setDefaultNightMode(
@@ -239,6 +308,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        restoreScrollPosition();
         if (api != null && currentRepo != null) {
             scheduleBuildCheck(1500);
         }
@@ -247,6 +317,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        saveScrollPosition();
         buildHandler.removeCallbacks(buildPollRunnable);
     }
 
@@ -258,6 +329,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void openRepository(String repo) {
+        saveScrollPosition();
+        exitSelectionMode();
         currentRepo = repo;
         tvTreeTitle.setText(repo);
         loadContents(repo, "");
@@ -265,20 +338,250 @@ public class MainActivity extends AppCompatActivity {
         scheduleBuildCheck(300);
     }
 
+    // --- Дерево папок с поддержкой свёртывания/развёртывания веток ---
     private void loadFolderTree(String repo) {
         if (api == null || repo == null) return;
         api.getRepoFolders(repo, new GitHubApi.Callback<List<String>>() {
             @Override
             public void onSuccess(List<String> result) {
-                treeFolders.clear();
-                treeFolders.add("");
-                treeFolders.addAll(result);
-                treeAdapter.notifyDataSetChanged();
+                allRepoFolders.clear();
+                allRepoFolders.addAll(result);
+                rebuildVisibleTree();
             }
 
             @Override
             public void onError(String error) {}
         });
+    }
+
+    private boolean hasChildFolder(String folderPath) {
+        String prefix = folderPath + "/";
+        for (String f : allRepoFolders) {
+            if (f.startsWith(prefix)) return true;
+        }
+        return false;
+    }
+
+    private boolean isAncestorCollapsed(String folderPath) {
+        for (String collapsed : collapsedFolders) {
+            if (folderPath.startsWith(collapsed + "/")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void toggleFolderCollapse(String folderPath) {
+        if (collapsedFolders.contains(folderPath)) {
+            collapsedFolders.remove(folderPath);
+        } else {
+            collapsedFolders.add(folderPath);
+        }
+        rebuildVisibleTree();
+    }
+
+    private void rebuildVisibleTree() {
+        Parcelable treeState = treeLayoutManager != null ? treeLayoutManager.onSaveInstanceState() : null;
+        visibleTreeFolders.clear();
+        visibleTreeFolders.add("");
+        for (String folder : allRepoFolders) {
+            if (!isAncestorCollapsed(folder)) {
+                visibleTreeFolders.add(folder);
+            }
+        }
+        treeAdapter.notifyDataSetChanged();
+        if (treeState != null && treeLayoutManager != null) {
+            recyclerTree.post(() -> treeLayoutManager.onRestoreInstanceState(treeState));
+        }
+    }
+
+    // --- Множественный выбор файлов и папок ---
+    private void enterSelectionMode(RowData initialItem) {
+        selectionMode = true;
+        selectedPaths.clear();
+        if (initialItem != null) {
+            selectedPaths.add(initialItem.path);
+        }
+        updateUiState();
+        adapter.notifyDataSetChanged();
+    }
+
+    private void exitSelectionMode() {
+        if (!selectionMode && selectedPaths.isEmpty()) return;
+        selectionMode = false;
+        selectedPaths.clear();
+        updateUiState();
+        adapter.notifyDataSetChanged();
+    }
+
+    private void toggleSelectItem(RowData item) {
+        if (selectedPaths.contains(item.path)) {
+            selectedPaths.remove(item.path);
+        } else {
+            selectedPaths.add(item.path);
+        }
+        if (selectedPaths.isEmpty()) {
+            exitSelectionMode();
+        } else {
+            updateUiState();
+            adapter.notifyDataSetChanged();
+        }
+    }
+
+    private RowData findRowByPath(String path) {
+        for (RowData r : rows) {
+            if (r.path.equals(path)) return r;
+        }
+        return null;
+    }
+
+    private void confirmBatchDelete() {
+        List<RowData> targets = new ArrayList<>();
+        for (String p : selectedPaths) {
+            RowData r = findRowByPath(p);
+            if (r != null) targets.add(r);
+        }
+        if (targets.isEmpty()) return;
+
+        new AlertDialog.Builder(this)
+                .setTitle("Удалить выбранное (" + targets.size() + ")?")
+                .setMessage("Выбранные файлы и содержимое папок будут удалены из репозитория.")
+                .setPositiveButton("Удалить", (d, w) -> {
+                    exitSelectionMode();
+                    processBatchDelete(targets, 0);
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void processBatchDelete(List<RowData> targets, int index) {
+        if (index >= targets.size()) {
+            setLoading(false);
+            updateUiState();
+            Toast.makeText(this, "Удалено элементов: " + targets.size(), Toast.LENGTH_SHORT).show();
+            loadContents(currentRepo, currentPath);
+            loadFolderTree(currentRepo);
+            scheduleBuildCheck(2500);
+            return;
+        }
+        RowData item = targets.get(index);
+        setLoading(true);
+        tvHeader.setText("Удаление " + (index + 1) + "/" + targets.size() + ": " + item.title);
+
+        if ("dir".equals(item.type)) {
+            api.getFolderFiles(currentRepo, item.path, new GitHubApi.Callback<List<GitHubApi.ContentItem>>() {
+                @Override
+                public void onSuccess(List<GitHubApi.ContentItem> files) {
+                    deleteFolderFilesSequentially(files, 0, item.path, () -> processBatchDelete(targets, index + 1));
+                }
+
+                @Override
+                public void onError(String error) {
+                    setLoading(false);
+                    updateUiState();
+                    Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                }
+            });
+        } else {
+            api.deleteFile(currentRepo, item.path, item.sha, "Delete " + item.title, new GitHubApi.Callback<Void>() {
+                @Override
+                public void onSuccess(Void result) {
+                    processBatchDelete(targets, index + 1);
+                }
+
+                @Override
+                public void onError(String error) {
+                    setLoading(false);
+                    updateUiState();
+                    Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+    }
+
+    private void showBatchMoveDialog() {
+        List<RowData> targets = new ArrayList<>();
+        for (String p : selectedPaths) {
+            RowData r = findRowByPath(p);
+            if (r != null) targets.add(r);
+        }
+        if (targets.isEmpty()) return;
+
+        List<String> destFolders = new ArrayList<>();
+        destFolders.add("");
+        destFolders.addAll(allRepoFolders);
+
+        String[] labels = new String[destFolders.size()];
+        for (int i = 0; i < destFolders.size(); i++) {
+            String f = destFolders.get(i);
+            labels[i] = f.isEmpty() ? "/ (корень)" : f;
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle("Переместить (" + targets.size() + ") в папку:")
+                .setItems(labels, (d, which) -> {
+                    String destFolder = destFolders.get(which);
+                    exitSelectionMode();
+                    processBatchMove(targets, 0, destFolder);
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void processBatchMove(List<RowData> targets, int index, String destFolder) {
+        if (index >= targets.size()) {
+            setLoading(false);
+            updateUiState();
+            Toast.makeText(this, "Перемещено элементов: " + targets.size(), Toast.LENGTH_SHORT).show();
+            loadContents(currentRepo, currentPath);
+            loadFolderTree(currentRepo);
+            scheduleBuildCheck(2500);
+            return;
+        }
+        RowData item = targets.get(index);
+        setLoading(true);
+        tvHeader.setText("Перемещение " + (index + 1) + "/" + targets.size() + ": " + item.title);
+
+        if ("dir".equals(item.type)) {
+            String newFolderRoot = destFolder.isEmpty() ? item.title : destFolder + "/" + item.title;
+            if (newFolderRoot.equals(item.path) || newFolderRoot.startsWith(item.path + "/")) {
+                processBatchMove(targets, index + 1, destFolder);
+                return;
+            }
+            api.getFolderFiles(currentRepo, item.path, new GitHubApi.Callback<List<GitHubApi.ContentItem>>() {
+                @Override
+                public void onSuccess(List<GitHubApi.ContentItem> files) {
+                    renameFolderFilesSequentially(files, 0, item.path, newFolderRoot,
+                            () -> processBatchMove(targets, index + 1, destFolder));
+                }
+
+                @Override
+                public void onError(String error) {
+                    setLoading(false);
+                    updateUiState();
+                    Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                }
+            });
+        } else {
+            String newFilePath = destFolder.isEmpty() ? item.title : destFolder + "/" + item.title;
+            if (newFilePath.equals(item.path)) {
+                processBatchMove(targets, index + 1, destFolder);
+                return;
+            }
+            api.renameFile(currentRepo, item.path, newFilePath, new GitHubApi.Callback<Void>() {
+                @Override
+                public void onSuccess(Void result) {
+                    processBatchMove(targets, index + 1, destFolder);
+                }
+
+                @Override
+                public void onError(String error) {
+                    setLoading(false);
+                    updateUiState();
+                    Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                }
+            });
+        }
     }
 
     private void scheduleBuildCheck(long delayMs) {
@@ -319,20 +622,23 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    // --- Контекстное меню для файлов и папок (Изменить / Переименовать / Удалить) ---
+    // --- Контекстное меню для одиночного файла и папки ---
     private void showFileActionsDialog(RowData item) {
-        String[] options = {"✏️ Изменить", "📝 Переименовать", "🗑️ Удалить"};
+        String[] options = {"☑️ Выбрать несколько", "✏️ Изменить", "📝 Переименовать", "🗑️ Удалить"};
         new AlertDialog.Builder(this)
                 .setTitle(item.title)
                 .setItems(options, (d, which) -> {
                     if (which == 0) {
+                        enterSelectionMode(item);
+                    } else if (which == 1) {
+                        saveScrollPosition();
                         Intent i = new Intent(MainActivity.this, EditorActivity.class);
                         i.putExtra("repo", currentRepo);
                         i.putExtra("path", item.path);
                         startActivity(i);
-                    } else if (which == 1) {
-                        showRenameFileDialog(item);
                     } else if (which == 2) {
+                        showRenameFileDialog(item);
+                    } else if (which == 3) {
                         confirmDeleteFile(item);
                     }
                 })
@@ -404,18 +710,24 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
-    private void showFolderActionsDialog(String folderPath) {
+    private void showFolderActionsDialog(RowData item, String folderPath) {
         if (folderPath == null || folderPath.isEmpty()) return;
         int idx = folderPath.lastIndexOf('/');
         String folderName = idx >= 0 ? folderPath.substring(idx + 1) : folderPath;
 
-        String[] options = {"📝 Переименовать папку", "🗑️ Удалить папку"};
+        String[] options = item != null
+                ? new String[]{"☑️ Выбрать несколько", "📝 Переименовать папку", "🗑️ Удалить папку"}
+                : new String[]{"📝 Переименовать папку", "🗑️ Удалить папку"};
+
         new AlertDialog.Builder(this)
                 .setTitle("Папка: " + folderName)
                 .setItems(options, (d, which) -> {
-                    if (which == 0) {
+                    int actionIdx = item != null ? which - 1 : which;
+                    if (actionIdx == -1) {
+                        enterSelectionMode(item);
+                    } else if (actionIdx == 0) {
                         showRenameFolderDialog(folderPath, folderName);
-                    } else if (which == 1) {
+                    } else if (actionIdx == 1) {
                         confirmDeleteFolder(folderPath, folderName);
                     }
                 })
@@ -448,7 +760,16 @@ public class MainActivity extends AppCompatActivity {
                                 Toast.makeText(MainActivity.this, "Папка пуста", Toast.LENGTH_SHORT).show();
                                 return;
                             }
-                            renameFolderFilesSequentially(files, 0, oldFolderPath, newFolderPath);
+                            renameFolderFilesSequentially(files, 0, oldFolderPath, newFolderPath, () -> {
+                                setLoading(false);
+                                Toast.makeText(MainActivity.this, "Папка переименована", Toast.LENGTH_SHORT).show();
+                                if (currentPath.equals(oldFolderPath) || currentPath.startsWith(oldFolderPath + "/")) {
+                                    currentPath = newFolderPath + currentPath.substring(oldFolderPath.length());
+                                }
+                                loadFolderTree(currentRepo);
+                                loadContents(currentRepo, currentPath);
+                                scheduleBuildCheck(2500);
+                            });
                         }
 
                         @Override
@@ -462,16 +783,9 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
-    private void renameFolderFilesSequentially(List<GitHubApi.ContentItem> files, int index, String oldPrefix, String newPrefix) {
+    private void renameFolderFilesSequentially(List<GitHubApi.ContentItem> files, int index, String oldPrefix, String newPrefix, Runnable onDone) {
         if (index >= files.size()) {
-            setLoading(false);
-            Toast.makeText(this, "Папка переименована", Toast.LENGTH_SHORT).show();
-            if (currentPath.equals(oldPrefix) || currentPath.startsWith(oldPrefix + "/")) {
-                currentPath = newPrefix + currentPath.substring(oldPrefix.length());
-            }
-            loadFolderTree(currentRepo);
-            loadContents(currentRepo, currentPath);
-            scheduleBuildCheck(2500);
+            if (onDone != null) onDone.run();
             return;
         }
         GitHubApi.ContentItem f = files.get(index);
@@ -480,7 +794,7 @@ public class MainActivity extends AppCompatActivity {
         api.renameFile(currentRepo, f.path, newPath, new GitHubApi.Callback<Void>() {
             @Override
             public void onSuccess(Void result) {
-                renameFolderFilesSequentially(files, index + 1, oldPrefix, newPrefix);
+                renameFolderFilesSequentially(files, index + 1, oldPrefix, newPrefix, onDone);
             }
 
             @Override
@@ -506,7 +820,17 @@ public class MainActivity extends AppCompatActivity {
                                 Toast.makeText(MainActivity.this, "Файлы в папке не найдены", Toast.LENGTH_SHORT).show();
                                 return;
                             }
-                            deleteFolderFilesSequentially(files, 0, folderPath);
+                            deleteFolderFilesSequentially(files, 0, folderPath, () -> {
+                                setLoading(false);
+                                Toast.makeText(MainActivity.this, "Папка удалена (" + files.size() + " файлов)", Toast.LENGTH_SHORT).show();
+                                if (currentPath.equals(folderPath) || currentPath.startsWith(folderPath + "/")) {
+                                    int slash = folderPath.lastIndexOf('/');
+                                    currentPath = slash > 0 ? folderPath.substring(0, slash) : "";
+                                }
+                                loadFolderTree(currentRepo);
+                                loadContents(currentRepo, currentPath);
+                                scheduleBuildCheck(2500);
+                            });
                         }
 
                         @Override
@@ -520,17 +844,9 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
-    private void deleteFolderFilesSequentially(List<GitHubApi.ContentItem> files, int index, String folderPath) {
+    private void deleteFolderFilesSequentially(List<GitHubApi.ContentItem> files, int index, String folderPath, Runnable onDone) {
         if (index >= files.size()) {
-            setLoading(false);
-            Toast.makeText(this, "Папка удалена (" + files.size() + " файлов)", Toast.LENGTH_SHORT).show();
-            if (currentPath.equals(folderPath) || currentPath.startsWith(folderPath + "/")) {
-                int slash = folderPath.lastIndexOf('/');
-                currentPath = slash > 0 ? folderPath.substring(0, slash) : "";
-            }
-            loadFolderTree(currentRepo);
-            loadContents(currentRepo, currentPath);
-            scheduleBuildCheck(2500);
+            if (onDone != null) onDone.run();
             return;
         }
         GitHubApi.ContentItem f = files.get(index);
@@ -538,7 +854,7 @@ public class MainActivity extends AppCompatActivity {
         api.deleteFile(currentRepo, f.path, f.sha, "Delete " + f.path, new GitHubApi.Callback<Void>() {
             @Override
             public void onSuccess(Void result) {
-                deleteFolderFilesSequentially(files, index + 1, folderPath);
+                deleteFolderFilesSequentially(files, index + 1, folderPath, onDone);
             }
 
             @Override
@@ -552,6 +868,7 @@ public class MainActivity extends AppCompatActivity {
 
     // --- Работа с ZIP-архивами и обычной загрузкой ---
     private void handlePickedUris(List<Uri> uris, boolean fromShare) {
+        hapticLight(btnPickFile);
         if (uris.size() == 1) {
             Uri single = uris.get(0);
             String name = getFileName(single);
@@ -649,6 +966,7 @@ public class MainActivity extends AppCompatActivity {
     private void uploadZipItemsSequentially(List<ZipFileItem> items, int index, boolean fromShare) {
         if (index >= items.size()) {
             if (fromShare) clearSharedData();
+            hapticLight(recyclerView);
             Toast.makeText(this, "Загружено из архива: " + items.size(), Toast.LENGTH_SHORT).show();
             loadContents(currentRepo, currentPath);
             loadFolderTree(currentRepo);
@@ -711,6 +1029,7 @@ public class MainActivity extends AppCompatActivity {
                                 @Override
                                 public void onSuccess(String result) {
                                     setLoading(false);
+                                    hapticLight(recyclerView);
                                     Toast.makeText(MainActivity.this, "Создан: " + name, Toast.LENGTH_SHORT).show();
                                     loadContents(currentRepo, currentPath);
                                     loadFolderTree(currentRepo);
@@ -752,6 +1071,7 @@ public class MainActivity extends AppCompatActivity {
                                 @Override
                                 public void onSuccess(String result) {
                                     setLoading(false);
+                                    hapticLight(recyclerView);
                                     Toast.makeText(MainActivity.this, "Папка создана: " + folder, Toast.LENGTH_SHORT).show();
                                     loadFolderTree(currentRepo);
                                     loadContents(currentRepo, folderPath);
@@ -823,6 +1143,7 @@ public class MainActivity extends AppCompatActivity {
     private void uploadUriListSequentially(List<Uri> list, int index, boolean fromShare) {
         if (index >= list.size()) {
             if (fromShare) clearSharedData();
+            hapticLight(recyclerView);
             Toast.makeText(this, "Загружено файлов: " + list.size(), Toast.LENGTH_SHORT).show();
             loadContents(currentRepo, currentPath);
             scheduleBuildCheck(2500);
@@ -885,6 +1206,7 @@ public class MainActivity extends AppCompatActivity {
                                 public void onSuccess(String result) {
                                     setLoading(false);
                                     clearSharedData();
+                                    hapticLight(recyclerView);
                                     Toast.makeText(MainActivity.this, "Сохранено: " + name, Toast.LENGTH_SHORT).show();
                                     loadContents(currentRepo, currentPath);
                                     loadFolderTree(currentRepo);
@@ -1056,6 +1378,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void reloadCurrent() {
+        saveScrollPosition();
         if (api == null) return;
         if (currentRepo == null) {
             loadRepos();
@@ -1068,10 +1391,12 @@ public class MainActivity extends AppCompatActivity {
 
     private void loadRepos() {
         buildHandler.removeCallbacks(buildPollRunnable);
+        exitSelectionMode();
         currentRepo = null;
         currentPath = "";
         prefs.saveLastRepo("");
-        treeFolders.clear();
+        allRepoFolders.clear();
+        visibleTreeFolders.clear();
         treeAdapter.notifyDataSetChanged();
         etSearchRepo.setText("");
         updateUiState();
@@ -1083,6 +1408,7 @@ public class MainActivity extends AppCompatActivity {
                 allRepos.clear();
                 allRepos.addAll(result);
                 renderRepoList(etSearchRepo.getText().toString());
+                restoreScrollPosition();
             }
 
             @Override
@@ -1120,6 +1446,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void loadContents(String repo, String path) {
+        saveScrollPosition();
+        exitSelectionMode();
         currentRepo = repo;
         currentPath = path;
         prefs.saveLastRepo(repo);
@@ -1142,6 +1470,7 @@ public class MainActivity extends AppCompatActivity {
                     rows.add(new RowData(badge, color, c.name, sub, c.type, c.path, c.sha, false));
                 }
                 adapter.notifyDataSetChanged();
+                restoreScrollPosition();
             }
 
             @Override
@@ -1179,6 +1508,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void goBackOneLevel() {
         if (currentRepo == null) return;
+        saveScrollPosition();
         if (currentPath.isEmpty()) {
             loadRepos();
         } else {
@@ -1190,7 +1520,17 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateUiState() {
         boolean inRepo = currentRepo != null;
-        tvHeader.setText(inRepo ? (currentPath.isEmpty() ? currentRepo : currentRepo + "/" + currentPath) : "Репозитории");
+        if (selectionMode) {
+            tvHeader.setText("Выбрано: " + selectedPaths.size());
+            btnBack.setText("✕ Отмена");
+            btnPickFile.setText("Переместить");
+            btnCreate.setText("Удалить");
+        } else {
+            tvHeader.setText(inRepo ? (currentPath.isEmpty() ? currentRepo : currentRepo + "/" + currentPath) : "Репозитории");
+            btnBack.setText("← Назад");
+            btnPickFile.setText("+ Файлы");
+            btnCreate.setText("+ Создать");
+        }
         etSearchRepo.setVisibility(inRepo ? View.GONE : View.VISIBLE);
         btnMenu.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         layoutBuildStatus.setVisibility(inRepo ? View.VISIBLE : View.GONE);
@@ -1249,21 +1589,40 @@ public class MainActivity extends AppCompatActivity {
         @Override
         public void onBindViewHolder(@NonNull VH h, int pos) {
             RowData item = rows.get(pos);
-            h.tvIcon.setText(item.badge);
+            boolean isChecked = selectionMode && selectedPaths.contains(item.path);
+
+            h.tvIcon.setText(isChecked ? "✓" : item.badge);
             if (h.tvIcon.getBackground() != null) {
                 GradientDrawable bg = (GradientDrawable) h.tvIcon.getBackground().mutate();
-                bg.setColor(item.badgeColor);
+                bg.setColor(isChecked ? Color.parseColor("#16A34A") : item.badgeColor);
             }
             h.tvTitle.setText(item.title);
             h.tvSubtitle.setText(item.subtitle);
             h.tvSubtitle.setVisibility(View.VISIBLE);
 
+            if (h.itemView.getBackground() != null) {
+                GradientDrawable cardBg = (GradientDrawable) h.itemView.getBackground().mutate();
+                float d = getResources().getDisplayMetrics().density;
+                if (isChecked) {
+                    cardBg.setColor(getColor(R.color.pill_build_bg));
+                    cardBg.setStroke((int) (2 * d), Color.parseColor("#16A34A"));
+                } else {
+                    cardBg.setColor(getColor(R.color.bg_card));
+                    cardBg.setStroke((int) (1 * d), getColor(R.color.bg_card_stroke));
+                }
+            }
+
             h.itemView.setOnClickListener(v -> {
+                if (selectionMode) {
+                    toggleSelectItem(item);
+                    return;
+                }
                 if ("repo".equals(item.type)) {
                     openRepository(item.path);
                 } else if ("dir".equals(item.type)) {
                     loadContents(currentRepo, item.path);
                 } else {
+                    saveScrollPosition();
                     Intent i = new Intent(MainActivity.this, EditorActivity.class);
                     i.putExtra("repo", currentRepo);
                     i.putExtra("path", item.path);
@@ -1272,6 +1631,7 @@ public class MainActivity extends AppCompatActivity {
             });
 
             h.itemView.setOnLongClickListener(v -> {
+                hapticLight(v);
                 if ("repo".equals(item.type)) {
                     String actionTitle = item.pinned ? "Открепить репозиторий" : "Закрепить наверху";
                     new AlertDialog.Builder(MainActivity.this)
@@ -1284,8 +1644,10 @@ public class MainActivity extends AppCompatActivity {
                                 renderRepoList(etSearchRepo.getText().toString());
                             })
                             .show();
+                } else if (selectionMode) {
+                    toggleSelectItem(item);
                 } else if ("dir".equals(item.type)) {
-                    showFolderActionsDialog(item.path);
+                    showFolderActionsDialog(item, item.path);
                 } else {
                     showFileActionsDialog(item);
                 }
@@ -1299,14 +1661,14 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // Обновлённое дерево папок в стиле новых тем
     class TreeAdapter extends RecyclerView.Adapter<TreeAdapter.VH> {
         class VH extends RecyclerView.ViewHolder {
             LinearLayout row;
-            TextView tvBadge, tvName;
-            VH(LinearLayout row, TextView tvBadge, TextView tvName) {
+            TextView tvToggle, tvBadge, tvName;
+            VH(LinearLayout row, TextView tvToggle, TextView tvBadge, TextView tvName) {
                 super(row);
                 this.row = row;
+                this.tvToggle = tvToggle;
                 this.tvBadge = tvBadge;
                 this.tvName = tvName;
             }
@@ -1326,6 +1688,13 @@ public class MainActivity extends AppCompatActivity {
             lp.setMargins((int) (8 * d), (int) (2 * d), (int) (8 * d), (int) (2 * d));
             row.setLayoutParams(lp);
 
+            TextView toggle = new TextView(parent.getContext());
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams((int) (18 * d), ViewGroup.LayoutParams.WRAP_CONTENT);
+            toggle.setLayoutParams(tlp);
+            toggle.setGravity(Gravity.CENTER);
+            toggle.setTextSize(10f);
+            toggle.setTextColor(getColor(R.color.text_secondary));
+
             TextView badge = new TextView(parent.getContext());
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams((int) (34 * d), (int) (22 * d));
             blp.setMarginEnd((int) (8 * d));
@@ -1342,21 +1711,34 @@ public class MainActivity extends AppCompatActivity {
             name.setEllipsize(TextUtils.TruncateAt.END);
             name.setTextColor(getColor(R.color.text_primary));
 
+            row.addView(toggle);
             row.addView(badge);
             row.addView(name);
-            return new VH(row, badge, name);
+            return new VH(row, toggle, badge, name);
         }
 
         @Override
         public void onBindViewHolder(@NonNull VH h, int pos) {
-            String folderPath = treeFolders.get(pos);
+            String folderPath = visibleTreeFolders.get(pos);
             float d = getResources().getDisplayMetrics().density;
             boolean isRoot = folderPath.isEmpty();
             boolean isSelected = folderPath.equals(currentPath);
+            boolean canCollapse = !isRoot && hasChildFolder(folderPath);
+            boolean isCollapsed = collapsedFolders.contains(folderPath);
 
             int depth = isRoot ? 0 : folderPath.split("/").length;
-            int leftPad = (int) ((8 + depth * 12) * d);
+            int leftPad = (int) ((6 + depth * 12) * d);
             h.row.setPadding(leftPad, (int) (7 * d), (int) (10 * d), (int) (7 * d));
+
+            h.tvToggle.setText(canCollapse ? (isCollapsed ? "▸" : "▾") : "");
+            h.tvToggle.setOnClickListener(v -> {
+                if (canCollapse) {
+                    toggleFolderCollapse(folderPath);
+                } else {
+                    drawerLayout.closeDrawer(GravityCompat.START);
+                    loadContents(currentRepo, folderPath);
+                }
+            });
 
             GradientDrawable rowBg = new GradientDrawable();
             rowBg.setCornerRadius(10 * d);
@@ -1385,8 +1767,9 @@ public class MainActivity extends AppCompatActivity {
 
             if (!isRoot) {
                 h.row.setOnLongClickListener(v -> {
+                    hapticLight(v);
                     drawerLayout.closeDrawer(GravityCompat.START);
-                    showFolderActionsDialog(folderPath);
+                    showFolderActionsDialog(null, folderPath);
                     return true;
                 });
             } else {
@@ -1396,7 +1779,7 @@ public class MainActivity extends AppCompatActivity {
 
         @Override
         public int getItemCount() {
-            return treeFolders.size();
+            return visibleTreeFolders.size();
         }
     }
 }
