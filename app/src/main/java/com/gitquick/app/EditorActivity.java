@@ -2,10 +2,13 @@ package com.gitquick.app;
 
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.Layout;
+import android.text.Spannable;
 import android.text.TextWatcher;
+import android.text.style.BackgroundColorSpan;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -28,6 +31,8 @@ import java.util.Locale;
 public class EditorActivity extends AppCompatActivity {
 
     private static final float[] FONT_SIZES = {11f, 12f, 14f};
+    private static final int COLOR_ALL_MATCHES = Color.parseColor("#55FACC15");    // Мягкая подсветка всех совпадений
+    private static final int COLOR_ACTIVE_MATCH = Color.parseColor("#E6F59E0B");   // Яркая подсветка текущего совпадения
 
     private GitHubApi api;
     private String repo, path, currentSha;
@@ -39,7 +44,9 @@ public class EditorActivity extends AppCompatActivity {
     private Button btnFontSize, btnUndoPaste, btnSearchToggle, btnReplaceClipboard, btnSave, btnPrevMatch, btnNextMatch, btnCloseSearch;
 
     private final List<Integer> matchIndices = new ArrayList<>();
+    private final List<BackgroundColorSpan> activeSpans = new ArrayList<>();
     private int currentMatchPos = -1;
+    private int lastQueryLen = 0;
     private int fontSizeIndex = 1;
     private String previousBeforeClipboard = null;
     private boolean closingSearch = false;
@@ -118,6 +125,16 @@ public class EditorActivity extends AppCompatActivity {
         loadFile();
     }
 
+    private void clearHighlights() {
+        Editable editable = etCode.getEditableText();
+        if (editable != null) {
+            for (BackgroundColorSpan span : activeSpans) {
+                editable.removeSpan(span);
+            }
+        }
+        activeSpans.clear();
+    }
+
     private void toggleSearchBar(boolean show) {
         if (show) {
             closingSearch = false;
@@ -133,8 +150,10 @@ public class EditorActivity extends AppCompatActivity {
             closingSearch = true;
             etSearchQuery.setText("");
             searchBar.setVisibility(View.GONE);
+            clearHighlights();
             matchIndices.clear();
             currentMatchPos = -1;
+            lastQueryLen = 0;
             tvMatchCount.setText("0/0");
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.hideSoftInputFromWindow(etSearchQuery.getWindowToken(), 0);
@@ -144,11 +163,13 @@ public class EditorActivity extends AppCompatActivity {
     }
 
     private void runSearch(String rawQuery, boolean jumpFirst) {
+        clearHighlights();
         matchIndices.clear();
         currentMatchPos = -1;
 
         String query = rawQuery == null ? "" : rawQuery.toLowerCase(Locale.ROOT);
         String codeText = etCode.getText().toString();
+        lastQueryLen = query.length();
 
         if (query.isEmpty() || codeText.isEmpty()) {
             tvMatchCount.setText("0/0");
@@ -168,8 +189,10 @@ public class EditorActivity extends AppCompatActivity {
         }
 
         currentMatchPos = jumpFirst ? 0 : -1;
+        applyHighlights();
         if (jumpFirst) {
-            highlightCurrentMatch(query.length());
+            scrollToMatch(currentMatchPos);
+            tvMatchCount.setText((currentMatchPos + 1) + "/" + matchIndices.size());
         } else {
             tvMatchCount.setText("0/" + matchIndices.size());
         }
@@ -182,28 +205,40 @@ public class EditorActivity extends AppCompatActivity {
         }
         String query = etSearchQuery.getText().toString();
         if (query.isEmpty()) return;
+        lastQueryLen = query.length();
 
         int size = matchIndices.size();
         currentMatchPos = (currentMatchPos < 0) ? 0 : (currentMatchPos + delta + size) % size;
-        highlightCurrentMatch(query.length());
-    }
-
-    private void highlightCurrentMatch(int queryLen) {
-        if (currentMatchPos < 0 || currentMatchPos >= matchIndices.size()) return;
-        int len = etCode.getText().length();
-        int start = Math.max(0, Math.min(matchIndices.get(currentMatchPos), len));
-        int end = Math.max(start, Math.min(start + queryLen, len));
-
+        applyHighlights();
+        scrollToMatch(currentMatchPos);
         tvMatchCount.setText((currentMatchPos + 1) + "/" + matchIndices.size());
-        etCode.setSelection(start, end);
-        scrollToOffset(start);
     }
 
-    private void scrollToOffset(final int offset) {
+    private void applyHighlights() {
+        clearHighlights();
+        Editable editable = etCode.getEditableText();
+        if (editable == null || lastQueryLen <= 0) return;
+
+        int maxLen = editable.length();
+        for (int i = 0; i < matchIndices.size(); i++) {
+            int start = Math.max(0, Math.min(matchIndices.get(i), maxLen));
+            int end = Math.max(start, Math.min(start + lastQueryLen, maxLen));
+            if (end > start) {
+                int color = (i == currentMatchPos) ? COLOR_ACTIVE_MATCH : COLOR_ALL_MATCHES;
+                BackgroundColorSpan span = new BackgroundColorSpan(color);
+                editable.setSpan(span, start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                activeSpans.add(span);
+            }
+        }
+    }
+
+    private void scrollToMatch(int index) {
+        if (index < 0 || index >= matchIndices.size()) return;
+        final int offset = Math.max(0, Math.min(matchIndices.get(index), etCode.getText().length()));
         etCode.post(() -> {
             Layout layout = etCode.getLayout();
             if (layout == null) return;
-            int line = layout.getLineForOffset(Math.max(0, Math.min(offset, etCode.getText().length())));
+            int line = layout.getLineForOffset(offset);
             int y = layout.getLineTop(line) - etCode.getHeight() / 3;
             etCode.scrollTo(0, Math.max(0, y));
         });
