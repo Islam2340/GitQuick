@@ -3,6 +3,10 @@ package com.gitquick.app;
 import android.animation.ObjectAnimator;
 import android.animation.PropertyValuesHolder;
 import android.animation.ValueAnimator;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -33,7 +37,7 @@ public class ActionsActivity extends AppCompatActivity {
     private String repo;
 
     private TextView tvTitle, tvActiveBuildTitle, tvActiveBuildSub;
-    private Button btnRunWorkflow, btnRefreshActions;
+    private Button btnCancelRun, btnRunWorkflow, btnRefreshActions;
     private LinearLayout layoutActiveBuild;
     private View vPulseRing;
     private ProgressBar progressBar, pbRingSpinner, pbBuildActivity;
@@ -57,6 +61,7 @@ public class ActionsActivity extends AppCompatActivity {
         tvTitle = findViewById(R.id.tvTitle);
         tvActiveBuildTitle = findViewById(R.id.tvActiveBuildTitle);
         tvActiveBuildSub = findViewById(R.id.tvActiveBuildSub);
+        btnCancelRun = findViewById(R.id.btnCancelRun);
         btnRunWorkflow = findViewById(R.id.btnRunWorkflow);
         btnRefreshActions = findViewById(R.id.btnRefreshActions);
         layoutActiveBuild = findViewById(R.id.layoutActiveBuild);
@@ -72,6 +77,12 @@ public class ActionsActivity extends AppCompatActivity {
         recyclerView.setLayoutManager(new LinearLayoutManager(this));
         recyclerView.setAdapter(adapter);
 
+        btnCancelRun.setOnClickListener(v -> {
+            GitHubApi.WorkflowRun active = findFirstActiveRun();
+            if (active != null) {
+                confirmCancelRun(active);
+            }
+        });
         btnRunWorkflow.setOnClickListener(v -> triggerLatestWorkflow());
         btnRefreshActions.setOnClickListener(v -> loadRuns(false));
 
@@ -98,6 +109,41 @@ public class ActionsActivity extends AppCompatActivity {
     protected void onDestroy() {
         stopAutoPollAndAnimation();
         super.onDestroy();
+    }
+
+    private GitHubApi.WorkflowRun findFirstActiveRun() {
+        for (GitHubApi.WorkflowRun r : runs) {
+            if (!"completed".equals(r.status)) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    private void confirmCancelRun(GitHubApi.WorkflowRun run) {
+        String msg = run.commitMsg == null ? "" : run.commitMsg.trim();
+        new AlertDialog.Builder(this)
+                .setTitle("Отменить сборку #" + run.id + "?")
+                .setMessage(msg.isEmpty() ? run.name : msg)
+                .setPositiveButton("Отменить сборку", (d, w) -> {
+                    progressBar.setVisibility(View.VISIBLE);
+                    api.cancelWorkflowRun(repo, run.id, new GitHubApi.Callback<Void>() {
+                        @Override
+                        public void onSuccess(Void result) {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this, "Запрос на отмену отправлен", Toast.LENGTH_SHORT).show();
+                            pollHandler.postDelayed(() -> loadRuns(true), 1500L);
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                })
+                .setNegativeButton("Нет", null)
+                .show();
     }
 
     private void triggerLatestWorkflow() {
@@ -170,24 +216,14 @@ public class ActionsActivity extends AppCompatActivity {
     }
 
     private boolean hasRunningWorkflows() {
-        for (GitHubApi.WorkflowRun r : runs) {
-            if (!"completed".equals(r.status)) {
-                return true;
-            }
-        }
-        return false;
+        return findFirstActiveRun() != null;
     }
 
     private void updateActiveBuildBanner() {
-        GitHubApi.WorkflowRun activeRun = null;
-        for (GitHubApi.WorkflowRun r : runs) {
-            if (!"completed".equals(r.status)) {
-                activeRun = r;
-                break;
-            }
-        }
+        GitHubApi.WorkflowRun activeRun = findFirstActiveRun();
 
         if (activeRun != null) {
+            btnCancelRun.setVisibility(View.VISIBLE);
             layoutActiveBuild.setVisibility(View.VISIBLE);
             pbRingSpinner.setVisibility(View.VISIBLE);
             pbBuildActivity.setVisibility(View.VISIBLE);
@@ -197,6 +233,7 @@ public class ActionsActivity extends AppCompatActivity {
             startPulseAnimation();
             scheduleNextPoll();
         } else {
+            btnCancelRun.setVisibility(View.GONE);
             layoutActiveBuild.setVisibility(View.GONE);
             pbRingSpinner.setVisibility(View.GONE);
             pbBuildActivity.setVisibility(View.GONE);
@@ -233,7 +270,7 @@ public class ActionsActivity extends AppCompatActivity {
 
     private void onRunClicked(GitHubApi.WorkflowRun run) {
         if (!"completed".equals(run.status)) {
-            Toast.makeText(this, "Сборка ещё идёт, автообновление каждые 5 сек", Toast.LENGTH_SHORT).show();
+            confirmCancelRun(run);
             return;
         }
         if (!"success".equals(run.conclusion)) {
@@ -286,10 +323,9 @@ public class ActionsActivity extends AppCompatActivity {
                         .setTitle("Ошибка сборки #" + run.id)
                         .setMessage(logText)
                         .setPositiveButton("Копировать лог", (d, w) -> {
-                            android.content.ClipboardManager cm =
-                                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                             if (cm != null) {
-                                cm.setPrimaryClip(android.content.ClipData.newPlainText("Build Log", logText));
+                                cm.setPrimaryClip(ClipData.newPlainText("Build Log", logText));
                                 Toast.makeText(ActionsActivity.this, "Лог скопирован", Toast.LENGTH_SHORT).show();
                             }
                         })
@@ -330,15 +366,27 @@ public class ActionsActivity extends AppCompatActivity {
             h.tvTitle.setText(msg.isEmpty() ? r.name : msg);
             h.tvSubtitle.setVisibility(View.VISIBLE);
 
+            String badgeText;
+            int badgeColor;
+
             if (!"completed".equals(r.status)) {
-                h.tvIcon.setText("RUN");
-                h.tvSubtitle.setText(r.name + " • идёт сборка...");
+                badgeText = "RUN";
+                badgeColor = Color.parseColor("#EA580C");
+                h.tvSubtitle.setText(r.name + " • идёт сборка (нажми для отмены)");
             } else if ("success".equals(r.conclusion)) {
-                h.tvIcon.setText("OK");
+                badgeText = "OK";
+                badgeColor = Color.parseColor("#16A34A");
                 h.tvSubtitle.setText(r.name + " • нажми, чтобы скачать APK");
             } else {
-                h.tvIcon.setText("ERR");
+                badgeText = "ERR";
+                badgeColor = Color.parseColor("#DC2626");
                 h.tvSubtitle.setText(r.name + " • нажми, чтобы посмотреть ошибку");
+            }
+
+            h.tvIcon.setText(badgeText);
+            if (h.tvIcon.getBackground() != null) {
+                GradientDrawable bg = (GradientDrawable) h.tvIcon.getBackground().mutate();
+                bg.setColor(badgeColor);
             }
 
             h.itemView.setOnClickListener(v -> onRunClicked(r));
