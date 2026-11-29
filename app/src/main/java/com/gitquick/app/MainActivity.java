@@ -31,12 +31,15 @@ import androidx.recyclerview.widget.DividerItemDecoration;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -63,15 +66,13 @@ public class MainActivity extends AppCompatActivity {
     private final List<Uri> sharedUris = new ArrayList<>();
     private String sharedText = null;
 
-    // Автообновление статуса сборки Build
     private final Handler buildHandler = new Handler(Looper.getMainLooper());
     private final Runnable buildPollRunnable = this::checkBuildStatus;
 
-    // Выбор сразу нескольких файлов
     private final ActivityResultLauncher<String[]> multiFilePicker =
             registerForActivityResult(new ActivityResultContracts.OpenMultipleDocuments(), uris -> {
                 if (uris != null && !uris.isEmpty() && currentRepo != null) {
-                    uploadUriListSequentially(uris, 0, false);
+                    handlePickedUris(uris, false);
                 }
             });
 
@@ -83,6 +84,15 @@ public class MainActivity extends AppCompatActivity {
             this.subtitle = subtitle;
             this.type = type;
             this.path = path;
+        }
+    }
+
+    static class ZipFileItem {
+        String relativePath;
+        byte[] bytes;
+        ZipFileItem(String relativePath, byte[] bytes) {
+            this.relativePath = relativePath;
+            this.bytes = bytes;
         }
     }
 
@@ -146,7 +156,7 @@ public class MainActivity extends AppCompatActivity {
         btnCancelShare.setOnClickListener(v -> clearSharedData());
         btnUploadShared.setOnClickListener(v -> uploadSharedData());
 
-        // Системный жест «Назад» работает так же, как кнопка «← Назад»
+        // Жест «Назад» + подтверждение выхода на главном экране
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -155,8 +165,12 @@ public class MainActivity extends AppCompatActivity {
                 } else if (currentRepo != null) {
                     goBackOneLevel();
                 } else {
-                    setEnabled(false);
-                    getOnBackPressedDispatcher().onBackPressed();
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Выход")
+                            .setMessage("Закрыть GitQuick?")
+                            .setPositiveButton("Выйти", (d, w) -> finish())
+                            .setNegativeButton("Отмена", null)
+                            .show();
                 }
             }
         });
@@ -179,7 +193,6 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        // При возврате из редактора (после коммита) сразу проверяем статус сборки
         if (api != null && currentRepo != null) {
             scheduleBuildCheck(1500);
         }
@@ -212,15 +225,13 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onSuccess(List<String> result) {
                 treeFolders.clear();
-                treeFolders.add(""); // Корень репозитория
+                treeFolders.add("");
                 treeFolders.addAll(result);
                 treeAdapter.notifyDataSetChanged();
             }
 
             @Override
-            public void onError(String error) {
-                // Игнорируем ошибку дерева (например, пустой репо)
-            }
+            public void onError(String error) {}
         });
     }
 
@@ -246,7 +257,7 @@ public class MainActivity extends AppCompatActivity {
                 if (!"completed".equals(latest.status)) {
                     pbBuild.setVisibility(View.VISIBLE);
                     tvBuildStatus.setText("Build");
-                    scheduleBuildCheck(5000); // Опрашиваем каждые 5 сек, пока крутится
+                    scheduleBuildCheck(5000);
                 } else if ("success".equals(latest.conclusion)) {
                     pbBuild.setVisibility(View.GONE);
                     tvBuildStatus.setText("✅ APK");
@@ -259,6 +270,132 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onError(String error) {
                 pbBuild.setVisibility(View.GONE);
+            }
+        });
+    }
+
+    // --- Работа с ZIP-архивами и обычной загрузкой ---
+    private void handlePickedUris(List<Uri> uris, boolean fromShare) {
+        if (uris.size() == 1) {
+            Uri single = uris.get(0);
+            String name = getFileName(single);
+            if (name.toLowerCase().endsWith(".zip")) {
+                showZipOptionsDialog(single, name, fromShare);
+                return;
+            }
+        }
+        uploadUriListSequentially(uris, 0, fromShare);
+    }
+
+    private void showZipOptionsDialog(Uri zipUri, String zipName, boolean fromShare) {
+        String[] options = {
+                "📂 Распаковать все файлы сюда",
+                "☑️ Выбрать нужные файлы из архива",
+                "📦 Загрузить как есть (" + zipName + ")"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Архив: " + zipName)
+                .setItems(options, (d, which) -> {
+                    if (which == 2) {
+                        List<Uri> one = new ArrayList<>();
+                        one.add(zipUri);
+                        uploadUriListSequentially(one, 0, fromShare);
+                    } else {
+                        List<ZipFileItem> items = readZipEntries(zipUri);
+                        if (items.isEmpty()) {
+                            Toast.makeText(this, "Архив пуст или повреждён", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (which == 0) {
+                            uploadZipItemsSequentially(items, 0, fromShare);
+                        } else {
+                            showZipFileSelectorDialog(items, fromShare);
+                        }
+                    }
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showZipFileSelectorDialog(List<ZipFileItem> allItems, boolean fromShare) {
+        String[] labels = new String[allItems.size()];
+        boolean[] checked = new boolean[allItems.size()];
+        for (int i = 0; i < allItems.size(); i++) {
+            labels[i] = allItems.get(i).relativePath;
+            checked[i] = false;
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle("Выбери файлы (" + allItems.size() + ")")
+                .setMultiChoiceItems(labels, checked, (dialog, which, isChecked) -> checked[which] = isChecked)
+                .setPositiveButton("Загрузить выбранные", (d, w) -> {
+                    List<ZipFileItem> selected = new ArrayList<>();
+                    for (int i = 0; i < allItems.size(); i++) {
+                        if (checked[i]) selected.add(allItems.get(i));
+                    }
+                    if (selected.isEmpty()) {
+                        Toast.makeText(this, "Файлы не выбраны", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    uploadZipItemsSequentially(selected, 0, fromShare);
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private List<ZipFileItem> readZipEntries(Uri zipUri) {
+        List<ZipFileItem> result = new ArrayList<>();
+        byte[] zipBytes = readUriBytes(zipUri);
+        if (zipBytes == null) return result;
+
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String name = entry.getName().replace("\\", "/").replaceAll("^/+", "");
+                if (!entry.isDirectory()
+                        && !name.isEmpty()
+                        && !name.startsWith("__MACOSX/")
+                        && !name.endsWith(".DS_Store")) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int len;
+                    while ((len = zis.read(buf)) != -1) out.write(buf, 0, len);
+                    result.add(new ZipFileItem(name, out.toByteArray()));
+                }
+                zis.closeEntry();
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return result;
+    }
+
+    private void uploadZipItemsSequentially(List<ZipFileItem> items, int index, boolean fromShare) {
+        if (index >= items.size()) {
+            if (fromShare) clearSharedData();
+            Toast.makeText(this, "Загружено из архива: " + items.size(), Toast.LENGTH_SHORT).show();
+            loadContents(currentRepo, currentPath);
+            loadFolderTree(currentRepo);
+            scheduleBuildCheck(2500);
+            return;
+        }
+        ZipFileItem item = items.get(index);
+        String targetPath = currentPath.isEmpty() ? item.relativePath : currentPath + "/" + item.relativePath;
+        setLoading(true);
+        tvHeader.setText("Архив " + (index + 1) + "/" + items.size() + ": " + item.relativePath);
+
+        api.uploadFile(currentRepo, targetPath, item.bytes, null, "Upload " + item.relativePath, new GitHubApi.Callback<String>() {
+            @Override
+            public void onSuccess(String result) {
+                setLoading(false);
+                uploadZipItemsSequentially(items, index + 1, fromShare);
+            }
+
+            @Override
+            public void onError(String error) {
+                setLoading(false);
+                updateUiState();
+                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
             }
         });
     }
@@ -302,7 +439,6 @@ public class MainActivity extends AppCompatActivity {
                                     Toast.makeText(MainActivity.this, "Создан: " + name, Toast.LENGTH_SHORT).show();
                                     loadContents(currentRepo, currentPath);
                                     loadFolderTree(currentRepo);
-                                    // Сразу открываем файл в редакторе
                                     Intent i = new Intent(MainActivity.this, EditorActivity.class);
                                     i.putExtra("repo", currentRepo);
                                     i.putExtra("path", targetPath);
@@ -403,7 +539,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         if (!sharedUris.isEmpty()) {
-            uploadUriListSequentially(new ArrayList<>(sharedUris), 0, true);
+            handlePickedUris(new ArrayList<>(sharedUris), true);
         } else if (sharedText != null) {
             showSaveTextDialog(sharedText);
         }
@@ -414,7 +550,7 @@ public class MainActivity extends AppCompatActivity {
             if (fromShare) clearSharedData();
             Toast.makeText(this, "Загружено файлов: " + list.size(), Toast.LENGTH_SHORT).show();
             loadContents(currentRepo, currentPath);
-            scheduleBuildCheck(2500); // Запускаем отслеживание Build наверху
+            scheduleBuildCheck(2500);
             return;
         }
         Uri uri = list.get(index);
@@ -765,7 +901,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // Адаптер основного списка
     class SimpleAdapter extends RecyclerView.Adapter<SimpleAdapter.VH> {
         class VH extends RecyclerView.ViewHolder {
             TextView tvIcon, tvTitle, tvSubtitle;
@@ -812,7 +947,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // Адаптер дерева папок в левой шторке
     class TreeAdapter extends RecyclerView.Adapter<TreeAdapter.VH> {
         class VH extends RecyclerView.ViewHolder {
             TextView tv;
