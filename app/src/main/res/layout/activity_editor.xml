@@ -12,7 +12,7 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:paddingHorizontal="8dp"
+        android:paddingHorizontal="6dp"
         android:paddingVertical="6dp">
 
         <TextView
@@ -28,20 +28,40 @@
             android:paddingHorizontal="4dp" />
 
         <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnFontSize"
+            android:layout_width="32dp"
+            android:layout_height="34dp"
+            android:background="@android:color/transparent"
+            android:text="A"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:textColor="@color/text_primary" />
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnUndoPaste"
+            android:layout_width="32dp"
+            android:layout_height="34dp"
+            android:background="@android:color/transparent"
+            android:text="↶"
+            android:textSize="15sp"
+            android:textColor="@color/accent_primary"
+            android:visibility="gone" />
+
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnSearchToggle"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
             android:background="@android:color/transparent"
             android:text="🔍"
-            android:textSize="15sp" />
+            android:textSize="14sp" />
 
         <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnReplaceClipboard"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:paddingHorizontal="10dp"
+            android:layout_height="34dp"
+            android:paddingHorizontal="8dp"
             android:background="@drawable/bg_btn_secondary"
-            android:text="Из буфера"
+            android:text="Буфер"
             android:textAllCaps="false"
             android:textSize="12sp"
             android:textColor="@color/btn_sec_text" />
@@ -49,9 +69,9 @@
         <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnSave"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="34dp"
             android:layout_marginStart="6dp"
-            android:paddingHorizontal="12dp"
+            android:paddingHorizontal="10dp"
             android:background="@drawable/bg_btn_primary"
             android:text="Коммит"
             android:textAllCaps="false"
