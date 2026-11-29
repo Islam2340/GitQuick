@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Нижний левый блок (основа) -->
+    <path
+        android:fillColor="#1F6FEB"
+        android:pathData="M28,56 h22 a4,4 0 0,1 4,4 v20 a4,4 0 0,1 -4,4 h-22 a4,4 0 0,1 -4,-4 v-20 a4,4 0 0,1 4,-4 z" />
+
+    <!-- Нижний правый блок -->
+    <path
+        android:fillColor="#388BFD"
+        android:pathData="M58,56 h22 a4,4 0 0,1 4,4 v20 a4,4 0 0,1 -4,4 h-22 a4,4 0 0,1 -4,-4 v-20 a4,4 0 0,1 4,-4 z" />
+
+    <!-- Верхний левый блок -->
+    <path
+        android:fillColor="#58A6FF"
+        android:pathData="M28,26 h22 a4,4 0 0,1 4,4 v20 a4,4 0 0,1 -4,4 h-22 a4,4 0 0,1 -4,-4 v-20 a4,4 0 0,1 4,-4 z" />
+
+    <!-- Верхний правый «вставляемый» зелёный блок (сборка) -->
+    <path
+        android:fillColor="#2EA043"
+        android:pathData="M62,20 h20 a4,4 0 0,1 4,4 v20 a4,4 0 0,1 -4,4 h-20 a4,4 0 0,1 -4,-4 v-20 a4,4 0 0,1 4,-4 z" />
+
+    <!-- Плюсик внутри вставляемого блока -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M70,27 h4 v14 h-4 z M65,32 h14 v4 h-14 z" />
+</vector>
