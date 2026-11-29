@@ -3,14 +3,17 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
+    android:background="@color/bg_screen"
     android:fitsSystemWindows="true">
 
+    <!-- Верхняя панель редактора -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:padding="8dp">
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="6dp">
 
         <TextView
             android:id="@+id/tvFilePath"
@@ -19,22 +22,106 @@
             android:layout_weight="1"
             android:textSize="13sp"
             android:textStyle="bold"
+            android:textColor="@color/text_primary"
             android:ellipsize="start"
-            android:singleLine="true" />
+            android:singleLine="true"
+            android:paddingHorizontal="4dp" />
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnSearchToggle"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="@android:color/transparent"
+            android:text="🔍"
+            android:textSize="15sp" />
+
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnReplaceClipboard"
-            style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Из буфера" />
+            android:layout_height="36dp"
+            android:paddingHorizontal="10dp"
+            android:background="@drawable/bg_btn_secondary"
+            android:text="Из буфера"
+            android:textAllCaps="false"
+            android:textSize="12sp"
+            android:textColor="@color/btn_sec_text" />
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnSave"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_height="36dp"
             android:layout_marginStart="6dp"
-            android:text="Коммит" />
+            android:paddingHorizontal="12dp"
+            android:background="@drawable/bg_btn_primary"
+            android:text="Коммит"
+            android:textAllCaps="false"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="@color/btn_primary_text" />
+    </LinearLayout>
+
+    <!-- Панель поиска по тексту файла -->
+    <LinearLayout
+        android:id="@+id/searchBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginHorizontal="8dp"
+        android:layout_marginBottom="6dp"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="4dp"
+        android:background="@drawable/bg_card"
+        android:visibility="gone">
+
+        <EditText
+            android:id="@+id/etSearchQuery"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
+            android:background="@android:color/transparent"
+            android:hint="Найти в файле..."
+            android:textSize="13sp"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_secondary"
+            android:singleLine="true"
+            android:imeOptions="actionSearch" />
+
+        <TextView
+            android:id="@+id/tvMatchCount"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="6dp"
+            android:text="0/0"
+            android:textSize="12sp"
+            android:textColor="@color/text_secondary" />
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnPrevMatch"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@android:color/transparent"
+            android:text="▲"
+            android:textSize="12sp"
+            android:textColor="@color/text_primary" />
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnNextMatch"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@android:color/transparent"
+            android:text="▼"
+            android:textSize="12sp"
+            android:textColor="@color/text_primary" />
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnCloseSearch"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@android:color/transparent"
+            android:text="✕"
+            android:textSize="13sp"
+            android:textColor="@color/text_secondary" />
     </LinearLayout>
 
     <ProgressBar
@@ -54,6 +141,7 @@
         android:inputType="textMultiLine|textNoSuggestions"
         android:typeface="monospace"
         android:textSize="12sp"
+        android:textColor="@color/text_primary"
         android:padding="10dp"
         android:scrollbars="vertical"
         android:background="@android:color/transparent" />
