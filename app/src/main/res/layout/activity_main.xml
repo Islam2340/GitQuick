@@ -34,6 +34,14 @@
             android:visibility="gone" />
 
         <Button
+            android:id="@+id/btnSelfUpdate"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:text="⬆️" />
+
+        <Button
             android:id="@+id/btnRefresh"
             style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="wrap_content"
