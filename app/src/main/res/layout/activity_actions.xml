@@ -3,30 +3,115 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
+    android:background="@color/bg_screen"
     android:fitsSystemWindows="true">
 
+    <!-- Верхняя панель -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:padding="12dp">
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="8dp">
 
         <TextView
-            android:id="@+id/tvActionsTitle"
+            android:id="@+id/tvTitle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="GitHub Actions"
-            android:textSize="16sp"
-            android:textStyle="bold" />
+            android:text="Actions"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:textColor="@color/text_primary"
+            android:singleLine="true"
+            android:ellipsize="end" />
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnRefreshActions"
-            style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:paddingHorizontal="12dp"
+            android:background="@drawable/bg_btn_secondary"
+            android:text="↻ Обновить"
+            android:textAllCaps="false"
+            android:textSize="12sp"
+            android:textColor="@color/btn_sec_text" />
+    </LinearLayout>
+
+    <!-- Вариант 1: Пульс и кольцо (активная сборка + автообновление 5с) -->
+    <LinearLayout
+        android:id="@+id/layoutActiveBuild"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:layout_marginHorizontal="10dp"
+        android:layout_marginBottom="6dp"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="10dp"
+        android:background="@drawable/bg_card"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="↻ Обновить" />
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <FrameLayout
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="12dp">
+
+                <View
+                    android:id="@+id/vPulseRing"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_pill" />
+
+                <ProgressBar
+                    android:id="@+id/pbRingSpinner"
+                    style="?android:attr/progressBarStyle"
+                    android:layout_width="26dp"
+                    android:layout_height="26dp"
+                    android:layout_gravity="center"
+                    android:indeterminate="true" />
+            </FrameLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tvActiveBuildTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Сборка APK • авто 5с"
+                    android:textSize="13sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/text_primary"
+                    android:singleLine="true"
+                    android:ellipsize="end" />
+
+                <TextView
+                    android:id="@+id/tvActiveBuildSub"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Обновление каждые 5 сек"
+                    android:textSize="11sp"
+                    android:textColor="@color/text_secondary" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/pbBuildActivity"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="6dp"
+            android:layout_marginTop="8dp"
+            android:indeterminate="true" />
     </LinearLayout>
 
     <ProgressBar
@@ -41,5 +126,7 @@
         android:id="@+id/recyclerActions"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1" />
+        android:layout_weight="1"
+        android:paddingVertical="4dp"
+        android:clipToPadding="false" />
 </LinearLayout>
