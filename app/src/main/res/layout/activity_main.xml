@@ -2,13 +2,14 @@
 <androidx.drawerlayout.widget.DrawerLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/drawerLayout"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="@color/bg_screen">
 
-    <!-- Основной экран -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
+        android:background="@color/bg_screen"
         android:fitsSystemWindows="true">
 
         <!-- Верхняя панель -->
@@ -18,17 +19,16 @@
             android:orientation="horizontal"
             android:gravity="center_vertical"
             android:paddingHorizontal="6dp"
-            android:paddingVertical="8dp">
+            android:paddingVertical="6dp">
 
-            <Button
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnMenu"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:background="@android:color/transparent"
                 android:text="☰"
-                android:textSize="18sp"
+                android:textSize="17sp"
+                android:textColor="@color/text_primary"
                 android:visibility="gone" />
 
             <TextView
@@ -37,22 +37,22 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="GitQuick"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold"
+                android:textColor="@color/text_primary"
                 android:ellipsize="start"
                 android:singleLine="true"
-                android:paddingHorizontal="4dp" />
+                android:paddingHorizontal="6dp" />
 
-            <!-- Кнопка статуса сборки Build -->
             <LinearLayout
                 android:id="@+id/layoutBuildStatus"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_height="30dp"
                 android:orientation="horizontal"
                 android:gravity="center_vertical"
                 android:paddingHorizontal="10dp"
                 android:layout_marginEnd="4dp"
-                android:background="#261F6FEB"
+                android:background="@drawable/bg_pill"
                 android:clickable="true"
                 android:focusable="true"
                 android:visibility="gone">
@@ -60,9 +60,9 @@
                 <ProgressBar
                     android:id="@+id/pbBuild"
                     style="?android:attr/progressBarStyleSmall"
-                    android:layout_width="16dp"
-                    android:layout_height="16dp"
-                    android:layout_marginEnd="6dp"
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:layout_marginEnd="5dp"
                     android:visibility="gone" />
 
                 <TextView
@@ -70,37 +70,60 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Actions"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/text_primary" />
             </LinearLayout>
 
-            <Button
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnTheme"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@android:color/transparent"
+                android:text="🌓"
+                android:textSize="15sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnSelfUpdate"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="0dp"
-                android:paddingHorizontal="6dp"
-                android:text="⬆️" />
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@android:color/transparent"
+                android:text="⬆️"
+                android:textSize="14sp" />
 
-            <Button
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnRefresh"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="0dp"
-                android:paddingHorizontal="6dp"
-                android:text="↻" />
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@android:color/transparent"
+                android:text="↻"
+                android:textSize="17sp"
+                android:textColor="@color/text_primary" />
 
-            <Button
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnToken"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="0dp"
-                android:paddingHorizontal="6dp"
-                android:text="🔑" />
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@android:color/transparent"
+                android:text="🔑"
+                android:textSize="14sp" />
         </LinearLayout>
+
+        <!-- Поиск по репозиториям (виден в списке репо) -->
+        <EditText
+            android:id="@+id/etSearchRepo"
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:layout_marginHorizontal="10dp"
+            android:layout_marginBottom="6dp"
+            android:paddingHorizontal="12dp"
+            android:background="@drawable/bg_card"
+            android:hint="🔍 Поиск репозитория (от 2 букв)..."
+            android:textSize="13sp"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_secondary"
+            android:singleLine="true"
+            android:visibility="gone" />
 
         <!-- Баннер приёма файлов через «Поделиться» -->
         <LinearLayout
@@ -108,8 +131,10 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="12dp"
-            android:background="#221F6FEB"
+            android:layout_marginHorizontal="10dp"
+            android:layout_marginBottom="6dp"
+            android:padding="10dp"
+            android:background="@drawable/bg_pill"
             android:visibility="gone">
 
             <TextView
@@ -117,27 +142,37 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:textStyle="bold"
-                android:textSize="13sp" />
+                android:textSize="12sp"
+                android:textColor="@color/text_primary" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"
-                android:layout_marginTop="8dp">
+                android:layout_marginTop="6dp">
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnUploadShared"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="36dp"
                     android:layout_weight="1"
-                    android:text="Загрузить сюда" />
+                    android:background="@drawable/bg_btn_primary"
+                    android:text="Загрузить сюда"
+                    android:textAllCaps="false"
+                    android:textSize="12sp"
+                    android:textColor="@color/btn_primary_text" />
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnCancelShare"
-                    style="@style/Widget.Material3.Button.TextButton"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Отмена" />
+                    android:layout_height="36dp"
+                    android:layout_marginStart="8dp"
+                    android:paddingHorizontal="12dp"
+                    android:background="@drawable/bg_btn_secondary"
+                    android:text="Отмена"
+                    android:textAllCaps="false"
+                    android:textSize="12sp"
+                    android:textColor="@color/btn_sec_text" />
             </LinearLayout>
         </LinearLayout>
 
@@ -153,50 +188,67 @@
             android:id="@+id/recyclerView"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1" />
+            android:layout_weight="1"
+            android:paddingVertical="4dp"
+            android:clipToPadding="false" />
 
-        <!-- Нижняя панель действий -->
+        <!-- Компактная нижняя панель -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:padding="8dp">
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="8dp">
 
-            <Button
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnBack"
-                style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_height="40dp"
+                android:paddingHorizontal="14dp"
+                android:background="@drawable/bg_btn_secondary"
                 android:text="← Назад"
+                android:textAllCaps="false"
+                android:textSize="13sp"
+                android:textColor="@color/btn_sec_text"
                 android:visibility="gone" />
 
-            <Button
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnPickFile"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="40dp"
                 android:layout_weight="1"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_btn_primary"
                 android:text="+ Файлы"
+                android:textAllCaps="false"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:textColor="@color/btn_primary_text"
                 android:visibility="gone" />
 
-            <Button
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnCreate"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="40dp"
                 android:layout_weight="1"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_btn_primary"
                 android:text="+ Создать"
+                android:textAllCaps="false"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:textColor="@color/btn_primary_text"
                 android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Левая выдвижная панель: дерево папок -->
+    <!-- Левая шторка: дерево папок -->
     <LinearLayout
-        android:layout_width="290dp"
+        android:layout_width="280dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
         android:orientation="vertical"
-        android:background="?android:attr/colorBackground"
+        android:background="@color/bg_drawer"
         android:fitsSystemWindows="true">
 
         <LinearLayout
@@ -205,7 +257,7 @@
             android:orientation="horizontal"
             android:gravity="center_vertical"
             android:padding="12dp"
-            android:background="#1A1F6FEB">
+            android:background="@color/pill_build_bg">
 
             <TextView
                 android:id="@+id/tvTreeTitle"
@@ -213,18 +265,22 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="Дерево папок"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold"
+                android:textColor="@color/text_primary"
                 android:singleLine="true"
                 android:ellipsize="end" />
 
-            <Button
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnAllRepos"
-                style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="0dp"
-                android:text="Все репо" />
+                android:layout_height="32dp"
+                android:paddingHorizontal="10dp"
+                android:background="@drawable/bg_btn_secondary"
+                android:text="Все репо"
+                android:textAllCaps="false"
+                android:textSize="11sp"
+                android:textColor="@color/btn_sec_text" />
         </LinearLayout>
 
         <androidx.recyclerview.widget.RecyclerView
