@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -12,7 +13,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.text.Editable;
+import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -84,17 +87,18 @@ public class MainActivity extends AppCompatActivity {
             });
 
     static class RowData {
-        String badge, title, subtitle, type, path;
+        String badge, title, subtitle, type, path, sha;
         int badgeColor;
         boolean pinned;
 
-        RowData(String badge, int badgeColor, String title, String subtitle, String type, String path, boolean pinned) {
+        RowData(String badge, int badgeColor, String title, String subtitle, String type, String path, String sha, boolean pinned) {
             this.badge = badge;
             this.badgeColor = badgeColor;
             this.title = title;
             this.subtitle = subtitle;
             this.type = type;
             this.path = path;
+            this.sha = sha;
             this.pinned = pinned;
         }
     }
@@ -311,6 +315,237 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onError(String error) {
                 pbBuild.setVisibility(View.GONE);
+            }
+        });
+    }
+
+    // --- Контекстное меню для файлов и папок (Изменить / Переименовать / Удалить) ---
+    private void showFileActionsDialog(RowData item) {
+        String[] options = {"✏️ Изменить", "📝 Переименовать", "🗑️ Удалить"};
+        new AlertDialog.Builder(this)
+                .setTitle(item.title)
+                .setItems(options, (d, which) -> {
+                    if (which == 0) {
+                        Intent i = new Intent(MainActivity.this, EditorActivity.class);
+                        i.putExtra("repo", currentRepo);
+                        i.putExtra("path", item.path);
+                        startActivity(i);
+                    } else if (which == 1) {
+                        showRenameFileDialog(item);
+                    } else if (which == 2) {
+                        confirmDeleteFile(item);
+                    }
+                })
+                .show();
+    }
+
+    private void showRenameFileDialog(RowData item) {
+        EditText et = new EditText(this);
+        et.setText(item.title);
+        et.setSelection(item.title.length());
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        et.setPadding(pad, pad, pad, pad);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Переименовать файл")
+                .setView(et)
+                .setPositiveButton("Сохранить", (d, w) -> {
+                    String newName = et.getText().toString().trim();
+                    if (newName.isEmpty() || newName.equals(item.title)) return;
+                    int slash = item.path.lastIndexOf('/');
+                    String parent = slash >= 0 ? item.path.substring(0, slash + 1) : "";
+                    String newPath = parent + newName;
+
+                    setLoading(true);
+                    api.renameFile(currentRepo, item.path, newPath, new GitHubApi.Callback<Void>() {
+                        @Override
+                        public void onSuccess(Void result) {
+                            setLoading(false);
+                            Toast.makeText(MainActivity.this, "Переименовано в " + newName, Toast.LENGTH_SHORT).show();
+                            loadContents(currentRepo, currentPath);
+                            scheduleBuildCheck(2500);
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            setLoading(false);
+                            Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void confirmDeleteFile(RowData item) {
+        new AlertDialog.Builder(this)
+                .setTitle("Удалить файл?")
+                .setMessage(item.path)
+                .setPositiveButton("Удалить", (d, w) -> {
+                    setLoading(true);
+                    api.deleteFile(currentRepo, item.path, item.sha, "Delete " + item.title, new GitHubApi.Callback<Void>() {
+                        @Override
+                        public void onSuccess(Void result) {
+                            setLoading(false);
+                            Toast.makeText(MainActivity.this, "Удалено: " + item.title, Toast.LENGTH_SHORT).show();
+                            loadContents(currentRepo, currentPath);
+                            loadFolderTree(currentRepo);
+                            scheduleBuildCheck(2500);
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            setLoading(false);
+                            Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showFolderActionsDialog(String folderPath) {
+        if (folderPath == null || folderPath.isEmpty()) return;
+        int idx = folderPath.lastIndexOf('/');
+        String folderName = idx >= 0 ? folderPath.substring(idx + 1) : folderPath;
+
+        String[] options = {"📝 Переименовать папку", "🗑️ Удалить папку"};
+        new AlertDialog.Builder(this)
+                .setTitle("Папка: " + folderName)
+                .setItems(options, (d, which) -> {
+                    if (which == 0) {
+                        showRenameFolderDialog(folderPath, folderName);
+                    } else if (which == 1) {
+                        confirmDeleteFolder(folderPath, folderName);
+                    }
+                })
+                .show();
+    }
+
+    private void showRenameFolderDialog(String oldFolderPath, String oldName) {
+        EditText et = new EditText(this);
+        et.setText(oldName);
+        et.setSelection(oldName.length());
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        et.setPadding(pad, pad, pad, pad);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Переименовать папку")
+                .setView(et)
+                .setPositiveButton("Переименовать", (d, w) -> {
+                    String newName = et.getText().toString().trim().replaceAll("^/+|/+$", "");
+                    if (newName.isEmpty() || newName.equals(oldName)) return;
+                    int slash = oldFolderPath.lastIndexOf('/');
+                    String parent = slash >= 0 ? oldFolderPath.substring(0, slash + 1) : "";
+                    String newFolderPath = parent + newName;
+
+                    setLoading(true);
+                    api.getFolderFiles(currentRepo, oldFolderPath, new GitHubApi.Callback<List<GitHubApi.ContentItem>>() {
+                        @Override
+                        public void onSuccess(List<GitHubApi.ContentItem> files) {
+                            if (files.isEmpty()) {
+                                setLoading(false);
+                                Toast.makeText(MainActivity.this, "Папка пуста", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            renameFolderFilesSequentially(files, 0, oldFolderPath, newFolderPath);
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            setLoading(false);
+                            Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void renameFolderFilesSequentially(List<GitHubApi.ContentItem> files, int index, String oldPrefix, String newPrefix) {
+        if (index >= files.size()) {
+            setLoading(false);
+            Toast.makeText(this, "Папка переименована", Toast.LENGTH_SHORT).show();
+            if (currentPath.equals(oldPrefix) || currentPath.startsWith(oldPrefix + "/")) {
+                currentPath = newPrefix + currentPath.substring(oldPrefix.length());
+            }
+            loadFolderTree(currentRepo);
+            loadContents(currentRepo, currentPath);
+            scheduleBuildCheck(2500);
+            return;
+        }
+        GitHubApi.ContentItem f = files.get(index);
+        String newPath = newPrefix + f.path.substring(oldPrefix.length());
+        tvHeader.setText("Переименование " + (index + 1) + "/" + files.size());
+        api.renameFile(currentRepo, f.path, newPath, new GitHubApi.Callback<Void>() {
+            @Override
+            public void onSuccess(Void result) {
+                renameFolderFilesSequentially(files, index + 1, oldPrefix, newPrefix);
+            }
+
+            @Override
+            public void onError(String error) {
+                setLoading(false);
+                updateUiState();
+                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void confirmDeleteFolder(String folderPath, String folderName) {
+        new AlertDialog.Builder(this)
+                .setTitle("Удалить папку?")
+                .setMessage("Будут удалены все файлы внутри «" + folderPath + "».")
+                .setPositiveButton("Удалить всё", (d, w) -> {
+                    setLoading(true);
+                    api.getFolderFiles(currentRepo, folderPath, new GitHubApi.Callback<List<GitHubApi.ContentItem>>() {
+                        @Override
+                        public void onSuccess(List<GitHubApi.ContentItem> files) {
+                            if (files.isEmpty()) {
+                                setLoading(false);
+                                Toast.makeText(MainActivity.this, "Файлы в папке не найдены", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            deleteFolderFilesSequentially(files, 0, folderPath);
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            setLoading(false);
+                            Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void deleteFolderFilesSequentially(List<GitHubApi.ContentItem> files, int index, String folderPath) {
+        if (index >= files.size()) {
+            setLoading(false);
+            Toast.makeText(this, "Папка удалена (" + files.size() + " файлов)", Toast.LENGTH_SHORT).show();
+            if (currentPath.equals(folderPath) || currentPath.startsWith(folderPath + "/")) {
+                int slash = folderPath.lastIndexOf('/');
+                currentPath = slash > 0 ? folderPath.substring(0, slash) : "";
+            }
+            loadFolderTree(currentRepo);
+            loadContents(currentRepo, currentPath);
+            scheduleBuildCheck(2500);
+            return;
+        }
+        GitHubApi.ContentItem f = files.get(index);
+        tvHeader.setText("Удаление " + (index + 1) + "/" + files.size());
+        api.deleteFile(currentRepo, f.path, f.sha, "Delete " + f.path, new GitHubApi.Callback<Void>() {
+            @Override
+            public void onSuccess(Void result) {
+                deleteFolderFilesSequentially(files, index + 1, folderPath);
+            }
+
+            @Override
+            public void onError(String error) {
+                setLoading(false);
+                updateUiState();
+                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
             }
         });
     }
@@ -858,7 +1093,6 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    // Фильтрация от 2 букв + закреплённые репозитории всегда сверху
     private void renderRepoList(String rawQuery) {
         String query = rawQuery == null ? "" : rawQuery.trim().toLowerCase();
         boolean filterActive = query.length() >= 2;
@@ -870,11 +1104,11 @@ public class MainActivity extends AppCompatActivity {
         for (GitHubApi.RepoItem r : allRepos) {
             if (filterActive && !r.fullName.toLowerCase().contains(query)) continue;
             boolean isPin = pinnedSet.contains(r.fullName);
-            String badge = isPin ? "📌" : (r.isPrivate ? "🔒" : "REPO");
+            String badge = isPin ? "PIN" : (r.isPrivate ? "PRIV" : "REPO");
             int color = isPin ? Color.parseColor("#D97706")
                     : (r.isPrivate ? Color.parseColor("#6366F1") : Color.parseColor("#2563EB"));
             String sub = (isPin ? "Закреплён • " : "") + "ветка: " + r.defaultBranch;
-            RowData row = new RowData(badge, color, r.fullName, sub, "repo", r.fullName, isPin);
+            RowData row = new RowData(badge, color, r.fullName, sub, "repo", r.fullName, "", isPin);
             if (isPin) pinnedRows.add(row);
             else normalRows.add(row);
         }
@@ -893,6 +1127,7 @@ public class MainActivity extends AppCompatActivity {
             prefs.saveSelfRepo(repo);
         }
         updateUiState();
+        treeAdapter.notifyDataSetChanged();
         setLoading(true);
         api.getContents(repo, path, new GitHubApi.Callback<List<GitHubApi.ContentItem>>() {
             @Override
@@ -904,7 +1139,7 @@ public class MainActivity extends AppCompatActivity {
                     String sub = isDir ? "папка" : formatSize(c.size);
                     String badge = isDir ? "DIR" : getFileBadge(c.name);
                     int color = isDir ? Color.parseColor("#475569") : getFileBadgeColor(c.name);
-                    rows.add(new RowData(badge, color, c.name, sub, c.type, c.path, false));
+                    rows.add(new RowData(badge, color, c.name, sub, c.type, c.path, c.sha, false));
                 }
                 adapter.notifyDataSetChanged();
             }
@@ -1036,9 +1271,8 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
 
-            // Долгое нажатие на репозиторий — закрепить / открепить наверху
-            if ("repo".equals(item.type)) {
-                h.itemView.setOnLongClickListener(v -> {
+            h.itemView.setOnLongClickListener(v -> {
+                if ("repo".equals(item.type)) {
                     String actionTitle = item.pinned ? "Открепить репозиторий" : "Закрепить наверху";
                     new AlertDialog.Builder(MainActivity.this)
                             .setTitle(item.title)
@@ -1050,11 +1284,13 @@ public class MainActivity extends AppCompatActivity {
                                 renderRepoList(etSearchRepo.getText().toString());
                             })
                             .show();
-                    return true;
-                });
-            } else {
-                h.itemView.setOnLongClickListener(null);
-            }
+                } else if ("dir".equals(item.type)) {
+                    showFolderActionsDialog(item.path);
+                } else {
+                    showFileActionsDialog(item);
+                }
+                return true;
+            });
         }
 
         @Override
@@ -1063,52 +1299,99 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    // Обновлённое дерево папок в стиле новых тем
     class TreeAdapter extends RecyclerView.Adapter<TreeAdapter.VH> {
         class VH extends RecyclerView.ViewHolder {
-            TextView tv;
-            VH(TextView v) {
-                super(v);
-                tv = v;
+            LinearLayout row;
+            TextView tvBadge, tvName;
+            VH(LinearLayout row, TextView tvBadge, TextView tvName) {
+                super(row);
+                this.row = row;
+                this.tvBadge = tvBadge;
+                this.tvName = tvName;
             }
         }
 
         @NonNull
         @Override
         public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-            TextView tv = new TextView(parent.getContext());
-            tv.setLayoutParams(new ViewGroup.LayoutParams(
+            float d = getResources().getDisplayMetrics().density;
+            LinearLayout row = new LinearLayout(parent.getContext());
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            RecyclerView.LayoutParams lp = new RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-            ));
-            tv.setTextSize(13f);
-            tv.setTextColor(getColor(R.color.text_primary));
-            return new VH(tv);
+            );
+            lp.setMargins((int) (8 * d), (int) (2 * d), (int) (8 * d), (int) (2 * d));
+            row.setLayoutParams(lp);
+
+            TextView badge = new TextView(parent.getContext());
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams((int) (34 * d), (int) (22 * d));
+            blp.setMarginEnd((int) (8 * d));
+            badge.setLayoutParams(blp);
+            badge.setGravity(Gravity.CENTER);
+            badge.setTextSize(9f);
+            badge.setTypeface(Typeface.DEFAULT_BOLD);
+            badge.setTextColor(Color.WHITE);
+
+            TextView name = new TextView(parent.getContext());
+            name.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            name.setTextSize(13f);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            name.setTextColor(getColor(R.color.text_primary));
+
+            row.addView(badge);
+            row.addView(name);
+            return new VH(row, badge, name);
         }
 
         @Override
         public void onBindViewHolder(@NonNull VH h, int pos) {
             String folderPath = treeFolders.get(pos);
-            float density = getResources().getDisplayMetrics().density;
-            int depth = folderPath.isEmpty() ? 0 : folderPath.split("/").length;
-            int leftPad = (int) ((14 + depth * 14) * density);
-            int vertPad = (int) (10 * density);
-            h.tv.setPadding(leftPad, vertPad, (int) (12 * density), vertPad);
+            float d = getResources().getDisplayMetrics().density;
+            boolean isRoot = folderPath.isEmpty();
+            boolean isSelected = folderPath.equals(currentPath);
 
-            String label;
-            if (folderPath.isEmpty()) {
-                label = "🏠 / (корень)";
-            } else {
-                int idx = folderPath.lastIndexOf('/');
-                String shortName = idx >= 0 ? folderPath.substring(idx + 1) : folderPath;
-                label = "📁 " + shortName;
+            int depth = isRoot ? 0 : folderPath.split("/").length;
+            int leftPad = (int) ((8 + depth * 12) * d);
+            h.row.setPadding(leftPad, (int) (7 * d), (int) (10 * d), (int) (7 * d));
+
+            GradientDrawable rowBg = new GradientDrawable();
+            rowBg.setCornerRadius(10 * d);
+            rowBg.setColor(isSelected ? getColor(R.color.pill_build_bg) : Color.TRANSPARENT);
+            if (isSelected) {
+                rowBg.setStroke((int) (1 * d), getColor(R.color.bg_card_stroke));
             }
-            h.tv.setText(label);
-            h.tv.setBackgroundColor(folderPath.equals(currentPath) ? 0x263B82F6 : 0x00000000);
+            h.row.setBackground(rowBg);
 
-            h.tv.setOnClickListener(v -> {
+            GradientDrawable badgeBg = new GradientDrawable();
+            badgeBg.setCornerRadius(6 * d);
+            badgeBg.setColor(isRoot ? Color.parseColor("#2563EB")
+                    : (isSelected ? Color.parseColor("#0D9488") : Color.parseColor("#475569")));
+            h.tvBadge.setBackground(badgeBg);
+            h.tvBadge.setText(isRoot ? "ROOT" : "DIR");
+
+            String shortName = isRoot ? "/ (корень)"
+                    : (folderPath.contains("/") ? folderPath.substring(folderPath.lastIndexOf('/') + 1) : folderPath);
+            h.tvName.setText(shortName);
+            h.tvName.setTypeface(null, isSelected ? Typeface.BOLD : Typeface.NORMAL);
+
+            h.row.setOnClickListener(v -> {
                 drawerLayout.closeDrawer(GravityCompat.START);
                 loadContents(currentRepo, folderPath);
             });
+
+            if (!isRoot) {
+                h.row.setOnLongClickListener(v -> {
+                    drawerLayout.closeDrawer(GravityCompat.START);
+                    showFolderActionsDialog(folderPath);
+                    return true;
+                });
+            } else {
+                h.row.setOnLongClickListener(null);
+            }
         }
 
         @Override
