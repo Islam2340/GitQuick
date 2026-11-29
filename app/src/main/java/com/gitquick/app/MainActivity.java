@@ -1,6 +1,5 @@
 package com.gitquick.app;
 
-import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -28,6 +27,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -39,7 +39,7 @@ public class MainActivity extends AppCompatActivity {
     private GitHubApi api;
 
     private TextView tvHeader, tvShareInfo;
-    private Button btnActions, btnRefresh, btnToken, btnBack, btnPickFile, btnNewFromClipboard;
+    private Button btnActions, btnSelfUpdate, btnRefresh, btnToken, btnBack, btnPickFile, btnNewFromClipboard;
     private Button btnUploadShared, btnCancelShare;
     private LinearLayout shareBanner;
     private ProgressBar progressBar;
@@ -51,7 +51,6 @@ public class MainActivity extends AppCompatActivity {
     private final List<RowData> rows = new ArrayList<>();
     private SimpleAdapter adapter;
 
-    // Данные, пришедшие через «Поделиться»
     private final List<Uri> sharedUris = new ArrayList<>();
     private String sharedText = null;
 
@@ -83,6 +82,7 @@ public class MainActivity extends AppCompatActivity {
         tvHeader = findViewById(R.id.tvHeader);
         tvShareInfo = findViewById(R.id.tvShareInfo);
         btnActions = findViewById(R.id.btnActions);
+        btnSelfUpdate = findViewById(R.id.btnSelfUpdate);
         btnRefresh = findViewById(R.id.btnRefresh);
         btnToken = findViewById(R.id.btnToken);
         btnBack = findViewById(R.id.btnBack);
@@ -101,6 +101,7 @@ public class MainActivity extends AppCompatActivity {
 
         btnToken.setOnClickListener(v -> showTokenDialog());
         btnRefresh.setOnClickListener(v -> reloadCurrent());
+        btnSelfUpdate.setOnClickListener(v -> startSelfUpdateFlow());
         btnBack.setOnClickListener(v -> goBackOneLevel());
         btnPickFile.setOnClickListener(v -> filePicker.launch(new String[]{"*/*"}));
         btnNewFromClipboard.setOnClickListener(v -> showNewFileFromClipboardDialog());
@@ -121,7 +122,12 @@ public class MainActivity extends AppCompatActivity {
             showTokenDialog();
         } else {
             api = new GitHubApi(prefs.getToken());
-            loadRepos();
+            String lastRepo = prefs.getLastRepo();
+            if (!lastRepo.isEmpty()) {
+                loadContents(lastRepo, "");
+            } else {
+                loadRepos();
+            }
         }
     }
 
@@ -311,6 +317,135 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    // --- Самообновление GitQuick ---
+    private void startSelfUpdateFlow() {
+        if (api == null) {
+            showTokenDialog();
+            return;
+        }
+        String selfRepo = prefs.getSelfRepo();
+        if (!selfRepo.isEmpty()) {
+            checkSelfUpdateInRepo(selfRepo);
+            return;
+        }
+
+        setLoading(true);
+        api.getRepos(new GitHubApi.Callback<List<GitHubApi.RepoItem>>() {
+            @Override
+            public void onSuccess(List<GitHubApi.RepoItem> list) {
+                setLoading(false);
+                if (list.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Репозитории не найдены", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                for (GitHubApi.RepoItem r : list) {
+                    if (r.fullName.toLowerCase().endsWith("/gitquick")) {
+                        prefs.saveSelfRepo(r.fullName);
+                        checkSelfUpdateInRepo(r.fullName);
+                        return;
+                    }
+                }
+                String[] names = new String[list.size()];
+                for (int i = 0; i < list.size(); i++) names[i] = list.get(i).fullName;
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Укажи репозиторий GitQuick")
+                        .setItems(names, (d, which) -> {
+                            prefs.saveSelfRepo(names[which]);
+                            checkSelfUpdateInRepo(names[which]);
+                        })
+                        .show();
+            }
+
+            @Override
+            public void onError(String error) {
+                setLoading(false);
+                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void checkSelfUpdateInRepo(String selfRepo) {
+        setLoading(true);
+        api.getWorkflowRuns(selfRepo, new GitHubApi.Callback<List<GitHubApi.WorkflowRun>>() {
+            @Override
+            public void onSuccess(List<GitHubApi.WorkflowRun> runs) {
+                setLoading(false);
+                GitHubApi.WorkflowRun latestSuccess = null;
+                for (GitHubApi.WorkflowRun r : runs) {
+                    if ("completed".equals(r.status) && "success".equals(r.conclusion)) {
+                        latestSuccess = r;
+                        break;
+                    }
+                }
+                if (latestSuccess == null) {
+                    Toast.makeText(MainActivity.this, "Нет успешных сборок в " + selfRepo, Toast.LENGTH_LONG).show();
+                    return;
+                }
+
+                final GitHubApi.WorkflowRun targetRun = latestSuccess;
+                boolean alreadyInstalled = (prefs.getInstalledRunId() == targetRun.id);
+                String statusText = alreadyInstalled
+                        ? "У тебя уже установлена самая свежая сборка.\n\n"
+                        : "Доступна новая сборка!\n\n";
+
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Обновление GitQuick")
+                        .setMessage(statusText + "Коммит: " + targetRun.commitMsg + "\nID сборки: #" + targetRun.id)
+                        .setPositiveButton(alreadyInstalled ? "Переустановить" : "Обновить сейчас",
+                                (d, w) -> downloadAndInstallSelfUpdate(selfRepo, targetRun.id))
+                        .setNeutralButton("Сменить репо", (d, w) -> {
+                            prefs.saveSelfRepo("");
+                            startSelfUpdateFlow();
+                        })
+                        .setNegativeButton("Отмена", null)
+                        .show();
+            }
+
+            @Override
+            public void onError(String error) {
+                setLoading(false);
+                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void downloadAndInstallSelfUpdate(String selfRepo, long runId) {
+        setLoading(true);
+        api.getArtifacts(selfRepo, runId, new GitHubApi.Callback<List<GitHubApi.ArtifactItem>>() {
+            @Override
+            public void onSuccess(List<GitHubApi.ArtifactItem> artifacts) {
+                if (artifacts.isEmpty()) {
+                    setLoading(false);
+                    Toast.makeText(MainActivity.this, "APK-артефакт не найден", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                GitHubApi.ArtifactItem art = artifacts.get(0);
+                File zipFile = new File(getCacheDir(), "self_update.zip");
+                api.downloadArtifact(art.downloadUrl, zipFile, new GitHubApi.Callback<File>() {
+                    @Override
+                    public void onSuccess(File file) {
+                        setLoading(false);
+                        if (ApkInstaller.installFromZip(MainActivity.this, file)) {
+                            prefs.saveInstalledRunId(runId);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String error) {
+                        setLoading(false);
+                        Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+
+            @Override
+            public void onError(String error) {
+                setLoading(false);
+                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
     private void reloadCurrent() {
         if (api == null) return;
         if (currentRepo == null) loadRepos();
@@ -320,6 +455,7 @@ public class MainActivity extends AppCompatActivity {
     private void loadRepos() {
         currentRepo = null;
         currentPath = "";
+        prefs.saveLastRepo("");
         updateUiState();
         setLoading(true);
         api.getRepos(new GitHubApi.Callback<List<GitHubApi.RepoItem>>() {
@@ -345,6 +481,9 @@ public class MainActivity extends AppCompatActivity {
         currentRepo = repo;
         currentPath = path;
         prefs.saveLastRepo(repo);
+        if (repo.toLowerCase().endsWith("/gitquick") && prefs.getSelfRepo().isEmpty()) {
+            prefs.saveSelfRepo(repo);
+        }
         updateUiState();
         setLoading(true);
         api.getContents(repo, path, new GitHubApi.Callback<List<GitHubApi.ContentItem>>() {
@@ -364,6 +503,10 @@ public class MainActivity extends AppCompatActivity {
             public void onError(String error) {
                 setLoading(false);
                 Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                // Если сохранённый репо удалён или недоступен — возвращаемся к списку
+                if (path.isEmpty()) {
+                    loadRepos();
+                }
             }
         });
     }
