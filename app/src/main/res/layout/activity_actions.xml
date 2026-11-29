@@ -28,6 +28,19 @@
             android:ellipsize="end" />
 
         <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnCancelRun"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginEnd="6dp"
+            android:paddingHorizontal="10dp"
+            android:background="@drawable/bg_btn_secondary"
+            android:text="✕ Стоп"
+            android:textAllCaps="false"
+            android:textSize="12sp"
+            android:textColor="@color/btn_sec_text"
+            android:visibility="gone" />
+
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnRunWorkflow"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
