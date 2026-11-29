@@ -1,11 +1,16 @@
 package com.gitquick.app;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -75,6 +80,57 @@ public class ActionsActivity extends AppCompatActivity {
         });
     }
 
+    private void onRunClicked(GitHubApi.WorkflowRun run) {
+        if (!"completed".equals(run.status)) {
+            Toast.makeText(this, "Сборка ещё идёт, нажми «Обновить» чуть позже", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if ("failure".equals(run.conclusion)) {
+            openErrorLog(run);
+        } else {
+            openArtifacts(run);
+        }
+    }
+
+    private void openErrorLog(GitHubApi.WorkflowRun run) {
+        progressBar.setVisibility(View.VISIBLE);
+        api.getFailedJobLog(repo, run.id, new GitHubApi.Callback<String>() {
+            @Override
+            public void onSuccess(String logText) {
+                progressBar.setVisibility(View.GONE);
+
+                ScrollView scroll = new ScrollView(ActionsActivity.this);
+                TextView tv = new TextView(ActionsActivity.this);
+                int pad = (int) (14 * getResources().getDisplayMetrics().density);
+                tv.setPadding(pad, pad, pad, pad);
+                tv.setTypeface(Typeface.MONOSPACE);
+                tv.setTextSize(11f);
+                tv.setTextIsSelectable(true);
+                tv.setText(logText);
+                scroll.addView(tv);
+
+                new AlertDialog.Builder(ActionsActivity.this)
+                        .setTitle("Лог ошибки сборки")
+                        .setView(scroll)
+                        .setPositiveButton("Копировать", (d, w) -> {
+                            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                            if (cm != null) {
+                                cm.setPrimaryClip(ClipData.newPlainText("Build Error", logText));
+                                Toast.makeText(ActionsActivity.this, "Ошибка скопирована в буфер", Toast.LENGTH_SHORT).show();
+                            }
+                        })
+                        .setNegativeButton("Закрыть", null)
+                        .show();
+            }
+
+            @Override
+            public void onError(String error) {
+                progressBar.setVisibility(View.GONE);
+                Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
     private void openArtifacts(GitHubApi.WorkflowRun run) {
         progressBar.setVisibility(View.VISIBLE);
         api.getArtifacts(repo, run.id, new GitHubApi.Callback<List<GitHubApi.ArtifactItem>>() {
@@ -82,21 +138,18 @@ public class ActionsActivity extends AppCompatActivity {
             public void onSuccess(List<GitHubApi.ArtifactItem> list) {
                 progressBar.setVisibility(View.GONE);
                 if (list.isEmpty()) {
-                    Toast.makeText(ActionsActivity.this, "Артефактов нет", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                if (list.size() == 1) {
-                    downloadAndInstall(list.get(0), run.id);
+                    Toast.makeText(ActionsActivity.this, "APK-артефактов не найдено", Toast.LENGTH_SHORT).show();
                     return;
                 }
                 String[] names = new String[list.size()];
                 for (int i = 0; i < list.size(); i++) {
-                    long kb = list.get(i).sizeBytes / 1024;
-                    names[i] = list.get(i).name + " (" + kb + " КБ)";
+                    double mb = list.get(i).sizeBytes / (1024.0 * 1024.0);
+                    names[i] = String.format("📦 %s (%.2f МБ)", list.get(i).name, mb);
                 }
                 new AlertDialog.Builder(ActionsActivity.this)
-                        .setTitle("Установить APK из артефакта")
+                        .setTitle("Скачать и установить APK")
                         .setItems(names, (d, which) -> downloadAndInstall(list.get(which), run.id))
+                        .setNegativeButton("Отмена", null)
                         .show();
             }
 
@@ -110,6 +163,7 @@ public class ActionsActivity extends AppCompatActivity {
 
     private void downloadAndInstall(GitHubApi.ArtifactItem artifact, long runId) {
         progressBar.setVisibility(View.VISIBLE);
+        Toast.makeText(this, "Скачиваю " + artifact.name + "...", Toast.LENGTH_SHORT).show();
         File tempZip = new File(getCacheDir(), artifact.name + ".zip");
         api.downloadArtifact(artifact.downloadUrl, tempZip, new GitHubApi.Callback<File>() {
             @Override
@@ -151,15 +205,22 @@ public class ActionsActivity extends AppCompatActivity {
         public void onBindViewHolder(@NonNull VH h, int pos) {
             GitHubApi.WorkflowRun r = runs.get(pos);
             String icon = "⏳";
+            String hint = "идёт сборка...";
             if ("completed".equals(r.status)) {
-                icon = "success".equals(r.conclusion) ? "✅" : "❌";
+                if ("success".equals(r.conclusion)) {
+                    icon = "✅";
+                    hint = "нажми, чтобы скачать APK";
+                } else {
+                    icon = "❌";
+                    hint = "нажми, чтобы посмотреть ошибку";
+                }
             }
             h.tvIcon.setText(icon);
             h.tvTitle.setText(r.commitMsg.isEmpty() ? r.name : r.commitMsg);
-            h.tvSubtitle.setText(r.name + " • " + r.status + (r.conclusion.isEmpty() ? "" : " (" + r.conclusion + ")"));
+            h.tvSubtitle.setText(r.name + " • " + hint);
             h.tvSubtitle.setVisibility(View.VISIBLE);
 
-            h.itemView.setOnClickListener(v -> openArtifacts(r));
+            h.itemView.setOnClickListener(v -> onRunClicked(r));
         }
 
         @Override
