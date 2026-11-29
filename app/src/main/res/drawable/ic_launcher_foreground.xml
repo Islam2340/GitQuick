@@ -5,28 +5,43 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Нижний левый блок (основа) -->
+    <!-- Конвейерная лента -->
     <path
-        android:fillColor="#1F6FEB"
-        android:pathData="M28,56 h22 a4,4 0 0,1 4,4 v20 a4,4 0 0,1 -4,4 h-22 a4,4 0 0,1 -4,-4 v-20 a4,4 0 0,1 4,-4 z" />
+        android:fillColor="#1E3A5F"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="1.5"
+        android:pathData="M24,72 L84,72 A5,5 0 0,1 84,82 L24,82 A5,5 0 0,1 24,72 Z" />
 
-    <!-- Нижний правый блок -->
-    <path
-        android:fillColor="#388BFD"
-        android:pathData="M58,56 h22 a4,4 0 0,1 4,4 v20 a4,4 0 0,1 -4,4 h-22 a4,4 0 0,1 -4,-4 v-20 a4,4 0 0,1 4,-4 z" />
+    <!-- Ролики конвейера -->
+    <path android:fillColor="#38BDF8" android:pathData="M31,77 m-2.5,0 a2.5,2.5 0 1,0 5,0 a2.5,2.5 0 1,0 -5,0" />
+    <path android:fillColor="#38BDF8" android:pathData="M46,77 m-2.5,0 a2.5,2.5 0 1,0 5,0 a2.5,2.5 0 1,0 -5,0" />
+    <path android:fillColor="#38BDF8" android:pathData="M62,77 m-2.5,0 a2.5,2.5 0 1,0 5,0 a2.5,2.5 0 1,0 -5,0" />
+    <path android:fillColor="#38BDF8" android:pathData="M77,77 m-2.5,0 a2.5,2.5 0 1,0 5,0 a2.5,2.5 0 1,0 -5,0" />
 
-    <!-- Верхний левый блок -->
+    <!-- Коробка APK (левая и правая грани) -->
     <path
-        android:fillColor="#58A6FF"
-        android:pathData="M28,26 h22 a4,4 0 0,1 4,4 v20 a4,4 0 0,1 -4,4 h-22 a4,4 0 0,1 -4,-4 v-20 a4,4 0 0,1 4,-4 z" />
+        android:fillColor="#0E7490"
+        android:pathData="M36,46 L54,54 L54,72 L36,64 Z" />
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M54,54 L72,46 L72,64 L54,72 Z" />
 
-    <!-- Верхний правый «вставляемый» зелёный блок (сборка) -->
+    <!-- Открытые створки коробки -->
     <path
-        android:fillColor="#2EA043"
-        android:pathData="M62,20 h20 a4,4 0 0,1 4,4 v20 a4,4 0 0,1 -4,4 h-20 a4,4 0 0,1 -4,-4 v-20 a4,4 0 0,1 4,-4 z" />
+        android:fillColor="#38BDF8"
+        android:pathData="M36,46 L29,40 L47,33 L54,40 Z" />
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M72,46 L79,40 L61,33 L54,40 Z" />
 
-    <!-- Плюсик внутри вставляемого блока -->
+    <!-- Падающие сверху блоки кода -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M70,27 h4 v14 h-4 z M65,32 h14 v4 h-14 z" />
+        android:fillColor="#60A5FA"
+        android:pathData="M43,23 h8 v8 h-8 z" />
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M56,20 h9 v9 h-9 z" />
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M50,33 h8 v8 h-8 z" />
 </vector>
