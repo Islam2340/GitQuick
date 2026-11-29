@@ -598,4 +598,81 @@ public class GitHubApi {
                             String trimmed = fullLog.length() > 12000
                                     ? "... (показан конец лога) ...\n\n" + fullLog.substring(fullLog.length() - 12000)
                                     : fullLog;
-                            
+                            postSuccess(cb, header + trimmed);
+                        }
+                    });
+                } catch (Exception e) {
+                    postError(cb, "Ошибка разбора лога: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    // 11. Артефакты конкретного запуска
+    public void getArtifacts(String repo, long runId, Callback<List<ArtifactItem>> cb) {
+        String url = BASE_URL + "/repos/" + repo + "/actions/runs/" + runId + "/artifacts";
+        Request req = baseRequest(url).get().build();
+
+        client.newCall(req).enqueue(new okhttp3.Callback() {
+            @Override
+            public void onFailure(Call call, IOException e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+
+            @Override
+            public void onResponse(Call call, Response response) throws IOException {
+                String body = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    postError(cb, "HTTP " + response.code());
+                    return;
+                }
+                try {
+                    JSONArray arr = new JSONObject(body).getJSONArray("artifacts");
+                    List<ArtifactItem> list = new ArrayList<>();
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.getJSONObject(i);
+                        ArtifactItem a = new ArtifactItem();
+                        a.id = o.getLong("id");
+                        a.name = o.getString("name");
+                        a.sizeBytes = o.optLong("size_in_bytes", 0);
+                        a.downloadUrl = o.getString("archive_download_url");
+                        list.add(a);
+                    }
+                    postSuccess(cb, list);
+                } catch (Exception e) {
+                    postError(cb, "Ошибка парсинга артефактов: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    // 12. Скачивание ZIP-артефакта
+    public void downloadArtifact(String downloadUrl, File destFile, Callback<File> cb) {
+        Request req = baseRequest(downloadUrl).get().build();
+        client.newCall(req).enqueue(new okhttp3.Callback() {
+            @Override
+            public void onFailure(Call call, IOException e) {
+                postError(cb, "Ошибка скачивания: " + e.getMessage());
+            }
+
+            @Override
+            public void onResponse(Call call, Response response) throws IOException {
+                if (!response.isSuccessful() || response.body() == null) {
+                    postError(cb, "Не удалось скачать (HTTP " + response.code() + ")");
+                    return;
+                }
+                try (InputStream in = response.body().byteStream();
+                     FileOutputStream out = new FileOutputStream(destFile)) {
+                    byte[] buf = new byte[8192];
+                    int len;
+                    while ((len = in.read(buf)) != -1) {
+                        out.write(buf, 0, len);
+                    }
+                    postSuccess(cb, destFile);
+                } catch (Exception e) {
+                    postError(cb, "Ошибка сохранения файла: " + e.getMessage());
+                }
+            }
+        });
+    }
+}
