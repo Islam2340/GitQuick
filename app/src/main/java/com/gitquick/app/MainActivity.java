@@ -4,11 +4,15 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -25,9 +29,9 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.app.AppCompatDelegate;
 import androidx.core.view.GravityCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
-import androidx.recyclerview.widget.DividerItemDecoration;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -38,6 +42,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -48,7 +53,8 @@ public class MainActivity extends AppCompatActivity {
 
     private DrawerLayout drawerLayout;
     private TextView tvHeader, tvShareInfo, tvTreeTitle, tvBuildStatus;
-    private Button btnMenu, btnSelfUpdate, btnRefresh, btnToken, btnBack, btnPickFile, btnCreate, btnAllRepos;
+    private EditText etSearchRepo;
+    private Button btnMenu, btnTheme, btnSelfUpdate, btnRefresh, btnToken, btnBack, btnPickFile, btnCreate, btnAllRepos;
     private Button btnUploadShared, btnCancelShare;
     private LinearLayout shareBanner, layoutBuildStatus;
     private ProgressBar progressBar, pbBuild;
@@ -57,6 +63,7 @@ public class MainActivity extends AppCompatActivity {
     private String currentRepo = null;
     private String currentPath = "";
 
+    private final List<GitHubApi.RepoItem> allRepos = new ArrayList<>();
     private final List<RowData> rows = new ArrayList<>();
     private SimpleAdapter adapter;
 
@@ -77,13 +84,18 @@ public class MainActivity extends AppCompatActivity {
             });
 
     static class RowData {
-        String icon, title, subtitle, type, path;
-        RowData(String icon, String title, String subtitle, String type, String path) {
-            this.icon = icon;
+        String badge, title, subtitle, type, path;
+        int badgeColor;
+        boolean pinned;
+
+        RowData(String badge, int badgeColor, String title, String subtitle, String type, String path, boolean pinned) {
+            this.badge = badge;
+            this.badgeColor = badgeColor;
             this.title = title;
             this.subtitle = subtitle;
             this.type = type;
             this.path = path;
+            this.pinned = pinned;
         }
     }
 
@@ -98,17 +110,20 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        prefs = new PrefsManager(this);
+        applySavedTheme();
+
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
-
-        prefs = new PrefsManager(this);
 
         drawerLayout = findViewById(R.id.drawerLayout);
         tvHeader = findViewById(R.id.tvHeader);
         tvShareInfo = findViewById(R.id.tvShareInfo);
         tvTreeTitle = findViewById(R.id.tvTreeTitle);
         tvBuildStatus = findViewById(R.id.tvBuildStatus);
+        etSearchRepo = findViewById(R.id.etSearchRepo);
         btnMenu = findViewById(R.id.btnMenu);
+        btnTheme = findViewById(R.id.btnTheme);
         btnSelfUpdate = findViewById(R.id.btnSelfUpdate);
         btnRefresh = findViewById(R.id.btnRefresh);
         btnToken = findViewById(R.id.btnToken);
@@ -127,7 +142,6 @@ public class MainActivity extends AppCompatActivity {
 
         adapter = new SimpleAdapter();
         recyclerView.setLayoutManager(new LinearLayoutManager(this));
-        recyclerView.addItemDecoration(new DividerItemDecoration(this, DividerItemDecoration.VERTICAL));
         recyclerView.setAdapter(adapter);
 
         treeAdapter = new TreeAdapter();
@@ -139,12 +153,23 @@ public class MainActivity extends AppCompatActivity {
             drawerLayout.closeDrawer(GravityCompat.START);
             loadRepos();
         });
+        btnTheme.setOnClickListener(v -> toggleTheme());
         btnToken.setOnClickListener(v -> showTokenDialog());
         btnRefresh.setOnClickListener(v -> reloadCurrent());
         btnSelfUpdate.setOnClickListener(v -> startSelfUpdateFlow());
         btnBack.setOnClickListener(v -> goBackOneLevel());
         btnPickFile.setOnClickListener(v -> multiFilePicker.launch(new String[]{"*/*"}));
         btnCreate.setOnClickListener(v -> showCreateMenuDialog());
+
+        etSearchRepo.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (currentRepo == null) {
+                    renderRepoList(s.toString());
+                }
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
 
         layoutBuildStatus.setOnClickListener(v -> {
             if (currentRepo == null) return;
@@ -156,7 +181,6 @@ public class MainActivity extends AppCompatActivity {
         btnCancelShare.setOnClickListener(v -> clearSharedData());
         btnUploadShared.setOnClickListener(v -> uploadSharedData());
 
-        // Жест «Назад» + подтверждение выхода на главном экране
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -188,6 +212,24 @@ public class MainActivity extends AppCompatActivity {
                 loadRepos();
             }
         }
+    }
+
+    private void applySavedTheme() {
+        int mode = prefs.getThemeMode();
+        int target = (mode == 1)
+                ? AppCompatDelegate.MODE_NIGHT_NO
+                : AppCompatDelegate.MODE_NIGHT_YES;
+        if (AppCompatDelegate.getDefaultNightMode() != target) {
+            AppCompatDelegate.setDefaultNightMode(target);
+        }
+    }
+
+    private void toggleTheme() {
+        int next = (prefs.getThemeMode() == 1) ? 2 : 1;
+        prefs.saveThemeMode(next);
+        AppCompatDelegate.setDefaultNightMode(
+                next == 1 ? AppCompatDelegate.MODE_NIGHT_NO : AppCompatDelegate.MODE_NIGHT_YES
+        );
     }
 
     @Override
@@ -235,7 +277,6 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    // --- Живой статус сборки Build наверху ---
     private void scheduleBuildCheck(long delayMs) {
         buildHandler.removeCallbacks(buildPollRunnable);
         buildHandler.postDelayed(buildPollRunnable, delayMs);
@@ -400,7 +441,6 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    // --- Меню создания файлов и папок ---
     private void showCreateMenuDialog() {
         String[] options = {
                 "📋 Файл из буфера обмена",
@@ -652,7 +692,6 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
-    // --- Самообновление GitQuick ---
     private void startSelfUpdateFlow() {
         if (api == null) {
             showTokenDialog();
@@ -673,330 +712,4 @@ public class MainActivity extends AppCompatActivity {
                     Toast.makeText(MainActivity.this, "Репозитории не найдены", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                for (GitHubApi.RepoItem r : list) {
-                    if (r.fullName.toLowerCase().endsWith("/gitquick")) {
-                        prefs.saveSelfRepo(r.fullName);
-                        checkSelfUpdateInRepo(r.fullName);
-                        return;
-                    }
-                }
-                String[] names = new String[list.size()];
-                for (int i = 0; i < list.size(); i++) names[i] = list.get(i).fullName;
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle("Укажи репозиторий GitQuick")
-                        .setItems(names, (d, which) -> {
-                            prefs.saveSelfRepo(names[which]);
-                            checkSelfUpdateInRepo(names[which]);
-                        })
-                        .show();
-            }
-
-            @Override
-            public void onError(String error) {
-                setLoading(false);
-                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
-            }
-        });
-    }
-
-    private void checkSelfUpdateInRepo(String selfRepo) {
-        setLoading(true);
-        api.getWorkflowRuns(selfRepo, new GitHubApi.Callback<List<GitHubApi.WorkflowRun>>() {
-            @Override
-            public void onSuccess(List<GitHubApi.WorkflowRun> runs) {
-                setLoading(false);
-                GitHubApi.WorkflowRun latestSuccess = null;
-                for (GitHubApi.WorkflowRun r : runs) {
-                    if ("completed".equals(r.status) && "success".equals(r.conclusion)) {
-                        latestSuccess = r;
-                        break;
-                    }
-                }
-                if (latestSuccess == null) {
-                    Toast.makeText(MainActivity.this, "Нет успешных сборок в " + selfRepo, Toast.LENGTH_LONG).show();
-                    return;
-                }
-
-                final GitHubApi.WorkflowRun targetRun = latestSuccess;
-                boolean alreadyInstalled = (prefs.getInstalledRunId() == targetRun.id);
-                String statusText = alreadyInstalled
-                        ? "У тебя уже установлена самая свежая сборка.\n\n"
-                        : "Доступна новая сборка!\n\n";
-
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle("Обновление GitQuick")
-                        .setMessage(statusText + "Коммит: " + targetRun.commitMsg + "\nID сборки: #" + targetRun.id)
-                        .setPositiveButton(alreadyInstalled ? "Переустановить" : "Обновить сейчас",
-                                (d, w) -> downloadAndInstallSelfUpdate(selfRepo, targetRun.id))
-                        .setNeutralButton("Сменить репо", (d, w) -> {
-                            prefs.saveSelfRepo("");
-                            startSelfUpdateFlow();
-                        })
-                        .setNegativeButton("Отмена", null)
-                        .show();
-            }
-
-            @Override
-            public void onError(String error) {
-                setLoading(false);
-                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
-            }
-        });
-    }
-
-    private void downloadAndInstallSelfUpdate(String selfRepo, long runId) {
-        setLoading(true);
-        api.getArtifacts(selfRepo, runId, new GitHubApi.Callback<List<GitHubApi.ArtifactItem>>() {
-            @Override
-            public void onSuccess(List<GitHubApi.ArtifactItem> artifacts) {
-                if (artifacts.isEmpty()) {
-                    setLoading(false);
-                    Toast.makeText(MainActivity.this, "APK-артефакт не найден", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                GitHubApi.ArtifactItem art = artifacts.get(0);
-                File zipFile = new File(getCacheDir(), "self_update.zip");
-                api.downloadArtifact(art.downloadUrl, zipFile, new GitHubApi.Callback<File>() {
-                    @Override
-                    public void onSuccess(File file) {
-                        setLoading(false);
-                        if (ApkInstaller.installFromZip(MainActivity.this, file)) {
-                            prefs.saveInstalledRunId(runId);
-                        }
-                    }
-
-                    @Override
-                    public void onError(String error) {
-                        setLoading(false);
-                        Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
-                    }
-                });
-            }
-
-            @Override
-            public void onError(String error) {
-                setLoading(false);
-                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
-            }
-        });
-    }
-
-    private void reloadCurrent() {
-        if (api == null) return;
-        if (currentRepo == null) {
-            loadRepos();
-        } else {
-            loadContents(currentRepo, currentPath);
-            loadFolderTree(currentRepo);
-            checkBuildStatus();
-        }
-    }
-
-    private void loadRepos() {
-        buildHandler.removeCallbacks(buildPollRunnable);
-        currentRepo = null;
-        currentPath = "";
-        prefs.saveLastRepo("");
-        treeFolders.clear();
-        treeAdapter.notifyDataSetChanged();
-        updateUiState();
-        setLoading(true);
-        api.getRepos(new GitHubApi.Callback<List<GitHubApi.RepoItem>>() {
-            @Override
-            public void onSuccess(List<GitHubApi.RepoItem> result) {
-                setLoading(false);
-                rows.clear();
-                for (GitHubApi.RepoItem r : result) {
-                    rows.add(new RowData(r.isPrivate ? "🔒" : "📦", r.fullName, "ветка: " + r.defaultBranch, "repo", r.fullName));
-                }
-                adapter.notifyDataSetChanged();
-            }
-
-            @Override
-            public void onError(String error) {
-                setLoading(false);
-                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
-            }
-        });
-    }
-
-    private void loadContents(String repo, String path) {
-        currentRepo = repo;
-        currentPath = path;
-        prefs.saveLastRepo(repo);
-        if (repo.toLowerCase().endsWith("/gitquick") && prefs.getSelfRepo().isEmpty()) {
-            prefs.saveSelfRepo(repo);
-        }
-        updateUiState();
-        setLoading(true);
-        api.getContents(repo, path, new GitHubApi.Callback<List<GitHubApi.ContentItem>>() {
-            @Override
-            public void onSuccess(List<GitHubApi.ContentItem> result) {
-                setLoading(false);
-                rows.clear();
-                for (GitHubApi.ContentItem c : result) {
-                    boolean isDir = "dir".equals(c.type);
-                    String sub = isDir ? "папка" : (c.size + " Б");
-                    rows.add(new RowData(isDir ? "📁" : "📄", c.name, sub, c.type, c.path));
-                }
-                adapter.notifyDataSetChanged();
-            }
-
-            @Override
-            public void onError(String error) {
-                setLoading(false);
-                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
-                if (path.isEmpty()) loadRepos();
-            }
-        });
-    }
-
-    private void goBackOneLevel() {
-        if (currentRepo == null) return;
-        if (currentPath.isEmpty()) {
-            loadRepos();
-        } else {
-            int idx = currentPath.lastIndexOf('/');
-            String parent = idx > 0 ? currentPath.substring(0, idx) : "";
-            loadContents(currentRepo, parent);
-        }
-    }
-
-    private void updateUiState() {
-        boolean inRepo = currentRepo != null;
-        tvHeader.setText(inRepo ? (currentPath.isEmpty() ? currentRepo : currentRepo + "/" + currentPath) : "Репозитории");
-        btnMenu.setVisibility(inRepo ? View.VISIBLE : View.GONE);
-        layoutBuildStatus.setVisibility(inRepo ? View.VISIBLE : View.GONE);
-        btnBack.setVisibility(inRepo ? View.VISIBLE : View.GONE);
-        btnPickFile.setVisibility(inRepo ? View.VISIBLE : View.GONE);
-        btnCreate.setVisibility(inRepo ? View.VISIBLE : View.GONE);
-        drawerLayout.setDrawerLockMode(inRepo ? DrawerLayout.LOCK_MODE_UNLOCKED : DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
-    }
-
-    private void setLoading(boolean loading) {
-        progressBar.setVisibility(loading ? View.VISIBLE : View.GONE);
-    }
-
-    private String getFileName(Uri uri) {
-        String name = "file.txt";
-        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
-            if (c != null && c.moveToFirst()) {
-                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                if (idx >= 0) name = c.getString(idx);
-            }
-        } catch (Exception ignored) {}
-        return name;
-    }
-
-    private byte[] readUriBytes(Uri uri) {
-        try (InputStream in = getContentResolver().openInputStream(uri);
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            if (in == null) return null;
-            byte[] buf = new byte[8192];
-            int len;
-            while ((len = in.read(buf)) != -1) out.write(buf, 0, len);
-            return out.toByteArray();
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    class SimpleAdapter extends RecyclerView.Adapter<SimpleAdapter.VH> {
-        class VH extends RecyclerView.ViewHolder {
-            TextView tvIcon, tvTitle, tvSubtitle;
-            VH(View v) {
-                super(v);
-                tvIcon = v.findViewById(R.id.tvIcon);
-                tvTitle = v.findViewById(R.id.tvTitle);
-                tvSubtitle = v.findViewById(R.id.tvSubtitle);
-            }
-        }
-
-        @NonNull
-        @Override
-        public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-            View v = LayoutInflater.from(parent.getContext()).inflate(R.layout.item_row, parent, false);
-            return new VH(v);
-        }
-
-        @Override
-        public void onBindViewHolder(@NonNull VH h, int pos) {
-            RowData item = rows.get(pos);
-            h.tvIcon.setText(item.icon);
-            h.tvTitle.setText(item.title);
-            h.tvSubtitle.setText(item.subtitle);
-            h.tvSubtitle.setVisibility(View.VISIBLE);
-
-            h.itemView.setOnClickListener(v -> {
-                if ("repo".equals(item.type)) {
-                    openRepository(item.path);
-                } else if ("dir".equals(item.type)) {
-                    loadContents(currentRepo, item.path);
-                } else {
-                    Intent i = new Intent(MainActivity.this, EditorActivity.class);
-                    i.putExtra("repo", currentRepo);
-                    i.putExtra("path", item.path);
-                    startActivity(i);
-                }
-            });
-        }
-
-        @Override
-        public int getItemCount() {
-            return rows.size();
-        }
-    }
-
-    class TreeAdapter extends RecyclerView.Adapter<TreeAdapter.VH> {
-        class VH extends RecyclerView.ViewHolder {
-            TextView tv;
-            VH(TextView v) {
-                super(v);
-                tv = v;
-            }
-        }
-
-        @NonNull
-        @Override
-        public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-            TextView tv = new TextView(parent.getContext());
-            tv.setLayoutParams(new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            ));
-            tv.setTextSize(14f);
-            return new VH(tv);
-        }
-
-        @Override
-        public void onBindViewHolder(@NonNull VH h, int pos) {
-            String folderPath = treeFolders.get(pos);
-            float density = getResources().getDisplayMetrics().density;
-            int depth = folderPath.isEmpty() ? 0 : folderPath.split("/").length;
-            int leftPad = (int) ((14 + depth * 16) * density);
-            int vertPad = (int) (11 * density);
-            h.tv.setPadding(leftPad, vertPad, (int) (12 * density), vertPad);
-
-            String label;
-            if (folderPath.isEmpty()) {
-                label = "🏠 / (корень)";
-            } else {
-                int idx = folderPath.lastIndexOf('/');
-                String shortName = idx >= 0 ? folderPath.substring(idx + 1) : folderPath;
-                label = "📁 " + shortName;
-            }
-            h.tv.setText(label);
-            h.tv.setBackgroundColor(folderPath.equals(currentPath) ? 0x261F6FEB : 0x00000000);
-
-            h.tv.setOnClickListener(v -> {
-                drawerLayout.closeDrawer(GravityCompat.START);
-                loadContents(currentRepo, folderPath);
-            });
-        }
-
-        @Override
-        public int getItemCount() {
-            return treeFolders.size();
-        }
-    }
-}
+                for (GitHubApi.RepoItem r
