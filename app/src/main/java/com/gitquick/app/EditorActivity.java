@@ -15,6 +15,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
 import java.nio.charset.StandardCharsets;
@@ -24,6 +25,8 @@ import java.util.Locale;
 
 public class EditorActivity extends AppCompatActivity {
 
+    private static final float[] FONT_SIZES = {11f, 12f, 14f};
+
     private GitHubApi api;
     private String repo, path, currentSha;
 
@@ -31,10 +34,12 @@ public class EditorActivity extends AppCompatActivity {
     private EditText etCode, etSearchQuery;
     private LinearLayout searchBar;
     private ProgressBar progressBar;
-    private Button btnSearchToggle, btnReplaceClipboard, btnSave, btnPrevMatch, btnNextMatch, btnCloseSearch;
+    private Button btnFontSize, btnUndoPaste, btnSearchToggle, btnReplaceClipboard, btnSave, btnPrevMatch, btnNextMatch, btnCloseSearch;
 
     private final List<Integer> matchIndices = new ArrayList<>();
     private int currentMatchPos = -1;
+    private int fontSizeIndex = 1; // 12sp по умолчанию
+    private String previousBeforeClipboard = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -51,6 +56,8 @@ public class EditorActivity extends AppCompatActivity {
         etSearchQuery = findViewById(R.id.etSearchQuery);
         searchBar = findViewById(R.id.searchBar);
         progressBar = findViewById(R.id.progressBar);
+        btnFontSize = findViewById(R.id.btnFontSize);
+        btnUndoPaste = findViewById(R.id.btnUndoPaste);
         btnSearchToggle = findViewById(R.id.btnSearchToggle);
         btnReplaceClipboard = findViewById(R.id.btnReplaceClipboard);
         btnSave = findViewById(R.id.btnSave);
@@ -59,12 +66,29 @@ public class EditorActivity extends AppCompatActivity {
         btnCloseSearch = findViewById(R.id.btnCloseSearch);
 
         tvFilePath.setText(path);
+        etCode.setTextSize(FONT_SIZES[fontSizeIndex]);
+
+        btnFontSize.setOnClickListener(v -> {
+            fontSizeIndex = (fontSizeIndex + 1) % FONT_SIZES.length;
+            float size = FONT_SIZES[fontSizeIndex];
+            etCode.setTextSize(size);
+            Toast.makeText(this, "Шрифт: " + (int) size + "sp", Toast.LENGTH_SHORT).show();
+        });
+
+        btnUndoPaste.setOnClickListener(v -> {
+            if (previousBeforeClipboard != null) {
+                etCode.setText(previousBeforeClipboard);
+                previousBeforeClipboard = null;
+                btnUndoPaste.setVisibility(View.GONE);
+                Toast.makeText(this, "Вставка отменена", Toast.LENGTH_SHORT).show();
+            }
+        });
 
         btnSearchToggle.setOnClickListener(v -> toggleSearchBar(true));
         btnCloseSearch.setOnClickListener(v -> toggleSearchBar(false));
         btnNextMatch.setOnClickListener(v -> jumpToMatch(1));
         btnPrevMatch.setOnClickListener(v -> jumpToMatch(-1));
-        btnReplaceClipboard.setOnClickListener(v -> replaceFromClipboard());
+        btnReplaceClipboard.setOnClickListener(v -> confirmReplaceFromClipboard());
         btnSave.setOnClickListener(v -> saveFile());
 
         etSearchQuery.addTextChangedListener(new TextWatcher() {
@@ -184,6 +208,8 @@ public class EditorActivity extends AppCompatActivity {
                 setLoading(false);
                 currentSha = result.sha;
                 etCode.setText(result.text);
+                previousBeforeClipboard = null;
+                btnUndoPaste.setVisibility(View.GONE);
             }
 
             @Override
@@ -194,7 +220,21 @@ public class EditorActivity extends AppCompatActivity {
         });
     }
 
-    private void replaceFromClipboard() {
+    private int countLines(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        return s.split("\n", -1).length;
+    }
+
+    private String previewSnippet(String s) {
+        if (s == null) return "";
+        String clean = s.trim();
+        if (clean.length() > 140) {
+            return clean.substring(0, 140) + "...";
+        }
+        return clean;
+    }
+
+    private void confirmReplaceFromClipboard() {
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null || !cm.hasPrimaryClip() || cm.getPrimaryClip() == null || cm.getPrimaryClip().getItemCount() == 0) {
             Toast.makeText(this, "Буфер обмена пуст", Toast.LENGTH_SHORT).show();
@@ -205,8 +245,25 @@ public class EditorActivity extends AppCompatActivity {
             Toast.makeText(this, "В буфере нет текста", Toast.LENGTH_SHORT).show();
             return;
         }
-        etCode.setText(cs.toString());
-        Toast.makeText(this, "Код заменён из буфера (" + cs.length() + " симв.)", Toast.LENGTH_SHORT).show();
+
+        final String oldText = etCode.getText().toString();
+        final String newText = cs.toString();
+
+        String info = "БЫЛО: " + countLines(oldText) + " строк (" + oldText.length() + " симв.)\n"
+                + "СТАЛО: " + countLines(newText) + " строк (" + newText.length() + " симв.)\n\n"
+                + "Начало нового текста:\n" + previewSnippet(newText);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Сравнение перед заменой")
+                .setMessage(info)
+                .setPositiveButton("Заменить", (d, w) -> {
+                    previousBeforeClipboard = oldText;
+                    etCode.setText(newText);
+                    btnUndoPaste.setVisibility(View.VISIBLE);
+                    Toast.makeText(this, "Текст заменён (можно отменить кнопкой ↶)", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     private void saveFile() {
@@ -217,6 +274,9 @@ public class EditorActivity extends AppCompatActivity {
             public void onSuccess(String newSha) {
                 setLoading(false);
                 if (!newSha.isEmpty()) currentSha = newSha;
+                previousBeforeClipboard = null;
+                btnUndoPaste.setVisibility(View.GONE);
+                etCode.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
                 Toast.makeText(EditorActivity.this, "Коммит отправлен!", Toast.LENGTH_SHORT).show();
             }
 
