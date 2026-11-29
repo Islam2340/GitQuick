@@ -197,7 +197,7 @@ public class GitHubApi {
         });
     }
 
-    // 3. Дерево всех папок репозитория (для левой панели)
+    // 3. Дерево всех папок репозитория
     public void getRepoFolders(String repo, Callback<List<String>> cb) {
         String url = BASE_URL + "/repos/" + repo + "/git/trees/HEAD?recursive=1";
         Request req = baseRequest(url).get().build();
@@ -235,7 +235,52 @@ public class GitHubApi {
         });
     }
 
-    // 4. Чтение файла
+    // 4. Все файлы внутри указанной папки (для удаления/переименования папок)
+    public void getFolderFiles(String repo, String folderPath, Callback<List<ContentItem>> cb) {
+        String url = BASE_URL + "/repos/" + repo + "/git/trees/HEAD?recursive=1";
+        Request req = baseRequest(url).get().build();
+        String prefix = folderPath.endsWith("/") ? folderPath : folderPath + "/";
+
+        client.newCall(req).enqueue(new okhttp3.Callback() {
+            @Override
+            public void onFailure(Call call, IOException e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+
+            @Override
+            public void onResponse(Call call, Response response) throws IOException {
+                String body = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    postError(cb, "HTTP " + response.code());
+                    return;
+                }
+                try {
+                    JSONArray tree = new JSONObject(body).optJSONArray("tree");
+                    List<ContentItem> files = new ArrayList<>();
+                    if (tree != null) {
+                        for (int i = 0; i < tree.length(); i++) {
+                            JSONObject node = tree.getJSONObject(i);
+                            if ("blob".equals(node.optString("type"))) {
+                                String p = node.getString("path");
+                                if (p.startsWith(prefix)) {
+                                    ContentItem item = new ContentItem();
+                                    item.path = p;
+                                    item.sha = node.optString("sha", "");
+                                    item.type = "file";
+                                    files.add(item);
+                                }
+                            }
+                        }
+                    }
+                    postSuccess(cb, files);
+                } catch (Exception e) {
+                    postError(cb, "Ошибка чтения папки: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    // 5. Чтение файла
     public void getFileContent(String repo, String path, Callback<FileData> cb) {
         String url = BASE_URL + "/repos/" + repo + "/contents/" + encodePath(path);
         Request req = baseRequest(url).get().build();
@@ -270,7 +315,7 @@ public class GitHubApi {
         });
     }
 
-    // 5. Загрузка или перезапись файла
+    // 6. Загрузка или перезапись файла
     public void uploadFile(String repo, String path, byte[] bytes, String knownSha, String commitMsg, Callback<String> cb) {
         String url = BASE_URL + "/repos/" + repo + "/contents/" + encodePath(path);
 
@@ -341,7 +386,110 @@ public class GitHubApi {
         }
     }
 
-    // 6. Список последних запусков GitHub Actions
+    // 7. Удаление файла
+    public void deleteFile(String repo, String path, String knownSha, String commitMsg, Callback<Void> cb) {
+        String url = BASE_URL + "/repos/" + repo + "/contents/" + encodePath(path);
+        if (knownSha != null && !knownSha.isEmpty()) {
+            deleteFileInternal(url, knownSha, commitMsg, cb);
+            return;
+        }
+        Request checkReq = baseRequest(url).get().build();
+        client.newCall(checkReq).enqueue(new okhttp3.Callback() {
+            @Override
+            public void onFailure(Call call, IOException e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+
+            @Override
+            public void onResponse(Call call, Response response) throws IOException {
+                String body = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    postError(cb, "Файл не найден (HTTP " + response.code() + ")");
+                    return;
+                }
+                try {
+                    String sha = new JSONObject(body).getString("sha");
+                    deleteFileInternal(url, sha, commitMsg, cb);
+                } catch (Exception e) {
+                    postError(cb, "Не удалось получить SHA: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    private void deleteFileInternal(String url, String sha, String commitMsg, Callback<Void> cb) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("message", commitMsg == null || commitMsg.isEmpty() ? "Delete via GitQuick" : commitMsg);
+            payload.put("sha", sha);
+
+            Request req = baseRequest(url)
+                    .delete(RequestBody.create(payload.toString(), JSON_TYPE))
+                    .build();
+
+            client.newCall(req).enqueue(new okhttp3.Callback() {
+                @Override
+                public void onFailure(Call call, IOException e) {
+                    postError(cb, "Ошибка удаления: " + e.getMessage());
+                }
+
+                @Override
+                public void onResponse(Call call, Response response) throws IOException {
+                    String body = response.body() != null ? response.body().string() : "";
+                    if (!response.isSuccessful()) {
+                        postError(cb, "Ошибка удаления (" + response.code() + "): " + body);
+                        return;
+                    }
+                    postSuccess(cb, null);
+                }
+            });
+        } catch (Exception e) {
+            postError(cb, "Ошибка JSON: " + e.getMessage());
+        }
+    }
+
+    // 8. Переименование файла (чтение -> запись по новому пути -> удаление старого)
+    public void renameFile(String repo, String oldPath, String newPath, Callback<Void> cb) {
+        String oldUrl = BASE_URL + "/repos/" + repo + "/contents/" + encodePath(oldPath);
+        Request req = baseRequest(oldUrl).get().build();
+        client.newCall(req).enqueue(new okhttp3.Callback() {
+            @Override
+            public void onFailure(Call call, IOException e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+
+            @Override
+            public void onResponse(Call call, Response response) throws IOException {
+                String body = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    postError(cb, "Не удалось прочитать файл (HTTP " + response.code() + ")");
+                    return;
+                }
+                try {
+                    JSONObject o = new JSONObject(body);
+                    String oldSha = o.getString("sha");
+                    String b64 = o.optString("content", "");
+                    byte[] rawBytes = Base64.decode(b64, Base64.DEFAULT);
+
+                    uploadFile(repo, newPath, rawBytes, null, "Rename " + oldPath + " -> " + newPath, new Callback<String>() {
+                        @Override
+                        public void onSuccess(String result) {
+                            deleteFile(repo, oldPath, oldSha, "Remove old " + oldPath, cb);
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            postError(cb, error);
+                        }
+                    });
+                } catch (Exception e) {
+                    postError(cb, "Ошибка переименования: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    // 9. Список последних запусков GitHub Actions
     public void getWorkflowRuns(String repo, Callback<List<WorkflowRun>> cb) {
         String url = BASE_URL + "/repos/" + repo + "/actions/runs?per_page=15";
         Request req = baseRequest(url).get().build();
@@ -382,7 +530,7 @@ public class GitHubApi {
         });
     }
 
-    // 7. Лог ошибки упавшего запуска Actions
+    // 10. Лог ошибки упавшего запуска Actions
     public void getFailedJobLog(String repo, long runId, Callback<String> cb) {
         String jobsUrl = BASE_URL + "/repos/" + repo + "/actions/runs/" + runId + "/jobs";
         Request req = baseRequest(jobsUrl).get().build();
@@ -447,85 +595,7 @@ public class GitHubApi {
                                 postError(cb, "Лог недоступен (HTTP " + logResp.code() + ")");
                                 return;
                             }
-                            // Берём последние 12000 символов (где сама ошибка компиляции)
                             String trimmed = fullLog.length() > 12000
                                     ? "... (показан конец лога) ...\n\n" + fullLog.substring(fullLog.length() - 12000)
                                     : fullLog;
-                            postSuccess(cb, header + trimmed);
-                        }
-                    });
-                } catch (Exception e) {
-                    postError(cb, "Ошибка разбора лога: " + e.getMessage());
-                }
-            }
-        });
-    }
-
-    // 8. Артефакты конкретного запуска
-    public void getArtifacts(String repo, long runId, Callback<List<ArtifactItem>> cb) {
-        String url = BASE_URL + "/repos/" + repo + "/actions/runs/" + runId + "/artifacts";
-        Request req = baseRequest(url).get().build();
-
-        client.newCall(req).enqueue(new okhttp3.Callback() {
-            @Override
-            public void onFailure(Call call, IOException e) {
-                postError(cb, "Ошибка сети: " + e.getMessage());
-            }
-
-            @Override
-            public void onResponse(Call call, Response response) throws IOException {
-                String body = response.body() != null ? response.body().string() : "";
-                if (!response.isSuccessful()) {
-                    postError(cb, "HTTP " + response.code());
-                    return;
-                }
-                try {
-                    JSONArray arr = new JSONObject(body).getJSONArray("artifacts");
-                    List<ArtifactItem> list = new ArrayList<>();
-                    for (int i = 0; i < arr.length(); i++) {
-                        JSONObject o = arr.getJSONObject(i);
-                        ArtifactItem a = new ArtifactItem();
-                        a.id = o.getLong("id");
-                        a.name = o.getString("name");
-                        a.sizeBytes = o.optLong("size_in_bytes", 0);
-                        a.downloadUrl = o.getString("archive_download_url");
-                        list.add(a);
-                    }
-                    postSuccess(cb, list);
-                } catch (Exception e) {
-                    postError(cb, "Ошибка парсинга артефактов: " + e.getMessage());
-                }
-            }
-        });
-    }
-
-    // 9. Скачивание ZIP-артефакта
-    public void downloadArtifact(String downloadUrl, File destFile, Callback<File> cb) {
-        Request req = baseRequest(downloadUrl).get().build();
-        client.newCall(req).enqueue(new okhttp3.Callback() {
-            @Override
-            public void onFailure(Call call, IOException e) {
-                postError(cb, "Ошибка скачивания: " + e.getMessage());
-            }
-
-            @Override
-            public void onResponse(Call call, Response response) throws IOException {
-                if (!response.isSuccessful() || response.body() == null) {
-                    postError(cb, "Не удалось скачать (HTTP " + response.code() + ")");
-                    return;
-                }
-                try (InputStream in = response.body().byteStream();
-                     FileOutputStream out = new FileOutputStream(destFile)) {
-                    byte[] buf = new byte[8192];
-                    int len;
-                    while ((len = in.read(buf)) != -1) {
-                        out.write(buf, 0, len);
-                    }
-                    postSuccess(cb, destFile);
-                } catch (Exception e) {
-                    postError(cb, "Ошибка сохранения файла: " + e.getMessage());
-                }
-            }
-        });
-    }
-}
+                            
