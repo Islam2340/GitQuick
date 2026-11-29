@@ -47,7 +47,7 @@ public class GitHubApi {
     public static class ContentItem {
         public String name;
         public String path;
-        public String type; // "dir" или "file"
+        public String type;
         public String sha;
         public long size;
     }
@@ -64,8 +64,8 @@ public class GitHubApi {
         public long workflowId;
         public String name;
         public String headBranch;
-        public String status;      // queued, in_progress, completed
-        public String conclusion;  // success, failure, cancelled, ""
+        public String status;
+        public String conclusion;
         public String commitMsg;
         public String createdAt;
     }
@@ -554,6 +554,30 @@ public class GitHubApi {
         } catch (Exception e) {
             postError(cb, "Ошибка запроса: " + e.getMessage());
         }
+    }
+
+    public void cancelWorkflowRun(String repo, long runId, Callback<Void> cb) {
+        String url = BASE_URL + "/repos/" + repo + "/actions/runs/" + runId + "/cancel";
+        Request req = baseRequest(url)
+                .post(RequestBody.create("", JSON_TYPE))
+                .build();
+
+        client.newCall(req).enqueue(new okhttp3.Callback() {
+            @Override
+            public void onFailure(Call call, IOException e) {
+                postError(cb, "Ошибка отмены сборки: " + e.getMessage());
+            }
+
+            @Override
+            public void onResponse(Call call, Response response) throws IOException {
+                String body = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful() && response.code() != 202) {
+                    postError(cb, "Не удалось отменить (" + response.code() + "): " + body);
+                    return;
+                }
+                postSuccess(cb, null);
+            }
+        });
     }
 
     public void getFailedJobLog(String repo, long runId, Callback<String> cb) {
