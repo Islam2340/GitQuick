@@ -63,7 +63,7 @@ public class GitHubApi {
         public long id;
         public String name;
         public String status;      // queued, in_progress, completed
-        public String conclusion;  // success, failure, cancelled, null
+        public String conclusion;  // success, failure, cancelled, ""
         public String commitMsg;
         public String createdAt;
     }
@@ -79,8 +79,8 @@ public class GitHubApi {
         this.token = token;
         this.client = new OkHttpClient.Builder()
                 .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(40, TimeUnit.SECONDS)
-                .writeTimeout(40, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .writeTimeout(45, TimeUnit.SECONDS)
                 .build();
     }
 
@@ -96,10 +96,10 @@ public class GitHubApi {
         if (path == null || path.isEmpty()) return "";
         String[] parts = path.split("/");
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < parts.length; i++) {
-            if (parts[i].isEmpty()) continue;
+        for (String part : parts) {
+            if (part.isEmpty()) continue;
             if (sb.length() > 0) sb.append("/");
-            sb.append(Uri.encode(parts[i]));
+            sb.append(Uri.encode(part));
         }
         return sb.toString();
     }
@@ -112,7 +112,7 @@ public class GitHubApi {
         mainHandler.post(() -> cb.onError(msg));
     }
 
-    // 1. Список репозиториев (свежие сверху)
+    // 1. Список репозиториев
     public void getRepos(Callback<List<RepoItem>> cb) {
         Request req = baseRequest(BASE_URL + "/user/repos?sort=updated&per_page=100").get().build();
         client.newCall(req).enqueue(new okhttp3.Callback() {
@@ -147,7 +147,7 @@ public class GitHubApi {
         });
     }
 
-    // 2. Содержимое папки (папки сверху, затем файлы)
+    // 2. Содержимое папки
     public void getContents(String repo, String path, Callback<List<ContentItem>> cb) {
         String encoded = encodePath(path);
         String url = BASE_URL + "/repos/" + repo + "/contents" + (encoded.isEmpty() ? "" : "/" + encoded);
@@ -163,7 +163,7 @@ public class GitHubApi {
             public void onResponse(Call call, Response response) throws IOException {
                 String body = response.body() != null ? response.body().string() : "";
                 if (response.code() == 404) {
-                    postSuccess(cb, new ArrayList<>()); // Пустой репозиторий
+                    postSuccess(cb, new ArrayList<>());
                     return;
                 }
                 if (!response.isSuccessful()) {
@@ -197,7 +197,45 @@ public class GitHubApi {
         });
     }
 
-    // 3. Чтение текстового файла
+    // 3. Дерево всех папок репозитория (для левой панели)
+    public void getRepoFolders(String repo, Callback<List<String>> cb) {
+        String url = BASE_URL + "/repos/" + repo + "/git/trees/HEAD?recursive=1";
+        Request req = baseRequest(url).get().build();
+
+        client.newCall(req).enqueue(new okhttp3.Callback() {
+            @Override
+            public void onFailure(Call call, IOException e) {
+                postError(cb, "Ошибка загрузки дерева: " + e.getMessage());
+            }
+
+            @Override
+            public void onResponse(Call call, Response response) throws IOException {
+                String body = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    postSuccess(cb, new ArrayList<>());
+                    return;
+                }
+                try {
+                    JSONArray tree = new JSONObject(body).optJSONArray("tree");
+                    List<String> folders = new ArrayList<>();
+                    if (tree != null) {
+                        for (int i = 0; i < tree.length(); i++) {
+                            JSONObject node = tree.getJSONObject(i);
+                            if ("tree".equals(node.optString("type"))) {
+                                folders.add(node.getString("path"));
+                            }
+                        }
+                    }
+                    Collections.sort(folders, String::compareToIgnoreCase);
+                    postSuccess(cb, folders);
+                } catch (Exception e) {
+                    postError(cb, "Ошибка дерева: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    // 4. Чтение файла
     public void getFileContent(String repo, String path, Callback<FileData> cb) {
         String url = BASE_URL + "/repos/" + repo + "/contents/" + encodePath(path);
         Request req = baseRequest(url).get().build();
@@ -232,7 +270,7 @@ public class GitHubApi {
         });
     }
 
-    // 4. Загрузка или перезапись файла (если sha == null, сам проверит существование)
+    // 5. Загрузка или перезапись файла
     public void uploadFile(String repo, String path, byte[] bytes, String knownSha, String commitMsg, Callback<String> cb) {
         String url = BASE_URL + "/repos/" + repo + "/contents/" + encodePath(path);
 
@@ -241,7 +279,6 @@ public class GitHubApi {
             return;
         }
 
-        // Проверяем, существует ли уже файл, чтобы получить его SHA для перезаписи
         Request checkReq = baseRequest(url).get().build();
         client.newCall(checkReq).enqueue(new okhttp3.Callback() {
             @Override
@@ -304,7 +341,7 @@ public class GitHubApi {
         }
     }
 
-    // 5. Список последних запусков GitHub Actions
+    // 6. Список последних запусков GitHub Actions
     public void getWorkflowRuns(String repo, Callback<List<WorkflowRun>> cb) {
         String url = BASE_URL + "/repos/" + repo + "/actions/runs?per_page=15";
         Request req = baseRequest(url).get().build();
@@ -345,7 +382,86 @@ public class GitHubApi {
         });
     }
 
-    // 6. Артефакты (собранные APK) конкретного запуска
+    // 7. Лог ошибки упавшего запуска Actions
+    public void getFailedJobLog(String repo, long runId, Callback<String> cb) {
+        String jobsUrl = BASE_URL + "/repos/" + repo + "/actions/runs/" + runId + "/jobs";
+        Request req = baseRequest(jobsUrl).get().build();
+
+        client.newCall(req).enqueue(new okhttp3.Callback() {
+            @Override
+            public void onFailure(Call call, IOException e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+
+            @Override
+            public void onResponse(Call call, Response response) throws IOException {
+                String body = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    postError(cb, "Не удалось получить задачи (HTTP " + response.code() + ")");
+                    return;
+                }
+                try {
+                    JSONArray jobs = new JSONObject(body).getJSONArray("jobs");
+                    long targetJobId = -1;
+                    String failedStepInfo = "";
+
+                    for (int i = 0; i < jobs.length(); i++) {
+                        JSONObject job = jobs.getJSONObject(i);
+                        if ("failure".equals(job.optString("conclusion"))) {
+                            targetJobId = job.getLong("id");
+                            JSONArray steps = job.optJSONArray("steps");
+                            if (steps != null) {
+                                for (int s = 0; s < steps.length(); s++) {
+                                    JSONObject st = steps.getJSONObject(s);
+                                    if ("failure".equals(st.optString("conclusion"))) {
+                                        failedStepInfo = "Упавший шаг: " + st.optString("name") + "\n\n";
+                                        break;
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                    }
+
+                    if (targetJobId == -1 && jobs.length() > 0) {
+                        targetJobId = jobs.getJSONObject(0).getLong("id");
+                    }
+                    if (targetJobId == -1) {
+                        postError(cb, "Задачи сборки не найдены");
+                        return;
+                    }
+
+                    final String header = failedStepInfo;
+                    String logUrl = BASE_URL + "/repos/" + repo + "/actions/jobs/" + targetJobId + "/logs";
+                    Request logReq = baseRequest(logUrl).get().build();
+                    client.newCall(logReq).enqueue(new okhttp3.Callback() {
+                        @Override
+                        public void onFailure(Call call, IOException e) {
+                            postError(cb, "Ошибка загрузки лога: " + e.getMessage());
+                        }
+
+                        @Override
+                        public void onResponse(Call call, Response logResp) throws IOException {
+                            String fullLog = logResp.body() != null ? logResp.body().string() : "";
+                            if (!logResp.isSuccessful() || fullLog.isEmpty()) {
+                                postError(cb, "Лог недоступен (HTTP " + logResp.code() + ")");
+                                return;
+                            }
+                            // Берём последние 12000 символов (где сама ошибка компиляции)
+                            String trimmed = fullLog.length() > 12000
+                                    ? "... (показан конец лога) ...\n\n" + fullLog.substring(fullLog.length() - 12000)
+                                    : fullLog;
+                            postSuccess(cb, header + trimmed);
+                        }
+                    });
+                } catch (Exception e) {
+                    postError(cb, "Ошибка разбора лога: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    // 8. Артефакты конкретного запуска
     public void getArtifacts(String repo, long runId, Callback<List<ArtifactItem>> cb) {
         String url = BASE_URL + "/repos/" + repo + "/actions/runs/" + runId + "/artifacts";
         Request req = baseRequest(url).get().build();
@@ -383,7 +499,7 @@ public class GitHubApi {
         });
     }
 
-    // 7. Скачивание ZIP-артефакта на телефон
+    // 9. Скачивание ZIP-артефакта
     public void downloadArtifact(String downloadUrl, File destFile, Callback<File> cb) {
         Request req = baseRequest(downloadUrl).get().build();
         client.newCall(req).enqueue(new okhttp3.Callback() {
