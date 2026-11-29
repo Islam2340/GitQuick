@@ -4,7 +4,9 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.Layout;
 import android.text.TextWatcher;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -38,8 +40,9 @@ public class EditorActivity extends AppCompatActivity {
 
     private final List<Integer> matchIndices = new ArrayList<>();
     private int currentMatchPos = -1;
-    private int fontSizeIndex = 1; // 12sp по умолчанию
+    private int fontSizeIndex = 1;
     private String previousBeforeClipboard = null;
+    private boolean closingSearch = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -94,6 +97,7 @@ public class EditorActivity extends AppCompatActivity {
         etSearchQuery.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (closingSearch) return;
                 runSearch(s.toString(), true);
             }
             @Override public void afterTextChanged(Editable s) {}
@@ -116,21 +120,26 @@ public class EditorActivity extends AppCompatActivity {
 
     private void toggleSearchBar(boolean show) {
         if (show) {
+            closingSearch = false;
             searchBar.setVisibility(View.VISIBLE);
             etSearchQuery.requestFocus();
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.showSoftInput(etSearchQuery, InputMethodManager.SHOW_IMPLICIT);
             String existing = etSearchQuery.getText().toString();
             if (!existing.isEmpty()) {
-                runSearch(existing, false);
+                runSearch(existing, true);
             }
         } else {
+            closingSearch = true;
+            etSearchQuery.setText("");
             searchBar.setVisibility(View.GONE);
             matchIndices.clear();
             currentMatchPos = -1;
             tvMatchCount.setText("0/0");
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.hideSoftInputFromWindow(etSearchQuery.getWindowToken(), 0);
+            etSearchQuery.clearFocus();
+            closingSearch = false;
         }
     }
 
@@ -138,7 +147,7 @@ public class EditorActivity extends AppCompatActivity {
         matchIndices.clear();
         currentMatchPos = -1;
 
-        String query = rawQuery == null ? "" : rawQuery.trim().toLowerCase(Locale.ROOT);
+        String query = rawQuery == null ? "" : rawQuery.toLowerCase(Locale.ROOT);
         String codeText = etCode.getText().toString();
 
         if (query.isEmpty() || codeText.isEmpty()) {
@@ -150,7 +159,7 @@ public class EditorActivity extends AppCompatActivity {
         int idx = 0;
         while ((idx = lowerCode.indexOf(query, idx)) != -1) {
             matchIndices.add(idx);
-            idx += Math.max(1, query.length());
+            idx += query.length();
         }
 
         if (matchIndices.isEmpty()) {
@@ -158,15 +167,8 @@ public class EditorActivity extends AppCompatActivity {
             return;
         }
 
+        currentMatchPos = jumpFirst ? 0 : -1;
         if (jumpFirst) {
-            int cursorPos = Math.max(0, etCode.getSelectionStart());
-            currentMatchPos = 0;
-            for (int i = 0; i < matchIndices.size(); i++) {
-                if (matchIndices.get(i) >= cursorPos) {
-                    currentMatchPos = i;
-                    break;
-                }
-            }
             highlightCurrentMatch(query.length());
         } else {
             tvMatchCount.setText("0/" + matchIndices.size());
@@ -178,26 +180,33 @@ public class EditorActivity extends AppCompatActivity {
             runSearch(etSearchQuery.getText().toString(), true);
             return;
         }
-        String query = etSearchQuery.getText().toString().trim();
+        String query = etSearchQuery.getText().toString();
         if (query.isEmpty()) return;
 
         int size = matchIndices.size();
-        if (currentMatchPos < 0) {
-            currentMatchPos = 0;
-        } else {
-            currentMatchPos = (currentMatchPos + delta + size) % size;
-        }
+        currentMatchPos = (currentMatchPos < 0) ? 0 : (currentMatchPos + delta + size) % size;
         highlightCurrentMatch(query.length());
     }
 
     private void highlightCurrentMatch(int queryLen) {
         if (currentMatchPos < 0 || currentMatchPos >= matchIndices.size()) return;
-        int start = matchIndices.get(currentMatchPos);
-        int end = Math.min(etCode.getText().length(), start + queryLen);
-        tvMatchCount.setText((currentMatchPos + 1) + "/" + matchIndices.size());
+        int len = etCode.getText().length();
+        int start = Math.max(0, Math.min(matchIndices.get(currentMatchPos), len));
+        int end = Math.max(start, Math.min(start + queryLen, len));
 
-        etCode.requestFocus();
+        tvMatchCount.setText((currentMatchPos + 1) + "/" + matchIndices.size());
         etCode.setSelection(start, end);
+        scrollToOffset(start);
+    }
+
+    private void scrollToOffset(final int offset) {
+        etCode.post(() -> {
+            Layout layout = etCode.getLayout();
+            if (layout == null) return;
+            int line = layout.getLineForOffset(Math.max(0, Math.min(offset, etCode.getText().length())));
+            int y = layout.getLineTop(line) - etCode.getHeight() / 3;
+            etCode.scrollTo(0, Math.max(0, y));
+        });
     }
 
     private void loadFile() {
@@ -276,7 +285,7 @@ public class EditorActivity extends AppCompatActivity {
                 if (!newSha.isEmpty()) currentSha = newSha;
                 previousBeforeClipboard = null;
                 btnUndoPaste.setVisibility(View.GONE);
-                etCode.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+                etCode.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
                 Toast.makeText(EditorActivity.this, "Коммит отправлен!", Toast.LENGTH_SHORT).show();
             }
 
