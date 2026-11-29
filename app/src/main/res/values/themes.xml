@@ -1,6 +1,8 @@
 <resources>
     <style name="Theme.GitQuick" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="colorPrimary">#1F6FEB</item>
-        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimary">@color/accent_primary</item>
+        <item name="colorOnPrimary">@color/btn_primary_text</item>
+        <item name="android:windowBackground">@color/bg_screen</item>
+        <item name="android:textColor">@color/text_primary</item>
     </style>
 </resources>
