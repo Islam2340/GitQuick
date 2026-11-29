@@ -4,36 +4,45 @@
     android:layout_height="wrap_content"
     android:orientation="horizontal"
     android:gravity="center_vertical"
-    android:padding="14dp"
-    android:background="?attr/selectableItemBackground">
+    android:layout_marginHorizontal="10dp"
+    android:layout_marginVertical="3dp"
+    android:paddingHorizontal="12dp"
+    android:paddingVertical="10dp"
+    android:background="@drawable/bg_card">
 
     <TextView
         android:id="@+id/tvIcon"
-        android:layout_width="36dp"
-        android:layout_height="wrap_content"
-        android:textSize="20sp"
-        android:gravity="center" />
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:gravity="center"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:textColor="#FFFFFF"
+        android:background="@drawable/bg_badge" />
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
         android:orientation="vertical"
-        android:layout_marginStart="8dp">
+        android:layout_marginStart="10dp">
 
         <TextView
             android:id="@+id/tvTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:textColor="@color/text_primary"
+            android:singleLine="true"
+            android:ellipsize="end" />
 
         <TextView
             android:id="@+id/tvSubtitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textSize="12sp"
-            android:alpha="0.7"
+            android:textSize="11sp"
+            android:textColor="@color/text_secondary"
             android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>
