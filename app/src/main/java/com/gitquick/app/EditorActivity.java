@@ -31,8 +31,8 @@ import java.util.Locale;
 public class EditorActivity extends AppCompatActivity {
 
     private static final float[] FONT_SIZES = {11f, 12f, 14f};
-    private static final int COLOR_ALL_MATCHES = Color.parseColor("#55FACC15");    // Мягкая подсветка всех совпадений
-    private static final int COLOR_ACTIVE_MATCH = Color.parseColor("#E6F59E0B");   // Яркая подсветка текущего совпадения
+    private static final int COLOR_ALL_MATCHES = Color.parseColor("#55FACC15");
+    private static final int COLOR_ACTIVE_MATCH = Color.parseColor("#E6F59E0B");
 
     private GitHubApi api;
     private String repo, path, currentSha;
@@ -41,7 +41,7 @@ public class EditorActivity extends AppCompatActivity {
     private EditText etCode, etSearchQuery;
     private LinearLayout searchBar;
     private ProgressBar progressBar;
-    private Button btnFontSize, btnUndoPaste, btnSearchToggle, btnReplaceClipboard, btnSave, btnPrevMatch, btnNextMatch, btnCloseSearch;
+    private Button btnBackEditor, btnFontSize, btnUndoPaste, btnSearchToggle, btnReplaceClipboard, btnSave, btnPrevMatch, btnNextMatch, btnCloseSearch;
 
     private final List<Integer> matchIndices = new ArrayList<>();
     private final List<BackgroundColorSpan> activeSpans = new ArrayList<>();
@@ -66,6 +66,7 @@ public class EditorActivity extends AppCompatActivity {
         etSearchQuery = findViewById(R.id.etSearchQuery);
         searchBar = findViewById(R.id.searchBar);
         progressBar = findViewById(R.id.progressBar);
+        btnBackEditor = findViewById(R.id.btnBackEditor);
         btnFontSize = findViewById(R.id.btnFontSize);
         btnUndoPaste = findViewById(R.id.btnUndoPaste);
         btnSearchToggle = findViewById(R.id.btnSearchToggle);
@@ -77,6 +78,8 @@ public class EditorActivity extends AppCompatActivity {
 
         tvFilePath.setText(path);
         etCode.setTextSize(FONT_SIZES[fontSizeIndex]);
+
+        btnBackEditor.setOnClickListener(v -> finish());
 
         btnFontSize.setOnClickListener(v -> {
             fontSizeIndex = (fontSizeIndex + 1) % FONT_SIZES.length;
