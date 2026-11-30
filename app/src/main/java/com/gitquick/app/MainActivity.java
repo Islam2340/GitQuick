@@ -179,6 +179,9 @@ public class MainActivity extends AppCompatActivity {
         recyclerView = findViewById(R.id.recyclerView);
         recyclerTree = findViewById(R.id.recyclerTree);
 
+        notifyOnBuildDone = prefs.isNotifyBuildDone();
+        updateNotifyButtonIcon();
+
         listLayoutManager = new LinearLayoutManager(this);
         adapter = new SimpleAdapter();
         recyclerView.setLayoutManager(listLayoutManager);
@@ -280,7 +283,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // --- Уведомления о завершении сборки / ошибке ---
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
@@ -314,12 +316,14 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             notifyOnBuildDone = true;
+            prefs.saveNotifyBuildDone(true);
             updateNotifyButtonIcon();
             Toast.makeText(this, "Уведомление при завершении сборки включено", Toast.LENGTH_SHORT).show();
             scheduleBuildCheck(1000);
         } else {
             notifyOnBuildDone = false;
             watchedRunId = -1L;
+            prefs.saveNotifyBuildDone(false);
             updateNotifyButtonIcon();
             Toast.makeText(this, "Уведомление о сборке выключено", Toast.LENGTH_SHORT).show();
         }
@@ -331,6 +335,7 @@ public class MainActivity extends AppCompatActivity {
         if (requestCode == REQ_POST_NOTIFICATIONS) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 notifyOnBuildDone = true;
+                prefs.saveNotifyBuildDone(true);
                 updateNotifyButtonIcon();
                 Toast.makeText(this, "Уведомление при завершении сборки включено", Toast.LENGTH_SHORT).show();
                 scheduleBuildCheck(1000);
@@ -724,10 +729,11 @@ public class MainActivity extends AppCompatActivity {
                     tvBuildStatus.setText("Build");
                     scheduleBuildCheck(5000);
                 } else {
-                    if (notifyOnBuildDone && watchedRunId == latest.id) {
+                    if (notifyOnBuildDone && (watchedRunId == latest.id || watchedRunId == -1L)) {
                         sendBuildFinishedNotification(targetRepo, latest);
                         notifyOnBuildDone = false;
                         watchedRunId = -1L;
+                        prefs.saveNotifyBuildDone(false);
                         updateNotifyButtonIcon();
                     }
                     pbBuild.setVisibility(View.GONE);
@@ -1519,9 +1525,6 @@ public class MainActivity extends AppCompatActivity {
         exitSelectionMode();
         currentRepo = null;
         currentPath = "";
-        notifyOnBuildDone = false;
-        watchedRunId = -1L;
-        updateNotifyButtonIcon();
         prefs.saveLastRepo("");
         allRepoFolders.clear();
         visibleTreeFolders.clear();
