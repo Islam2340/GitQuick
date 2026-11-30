@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -15,9 +16,11 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcelable;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -53,7 +56,10 @@ import androidx.recyclerview.widget.RecyclerView;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -76,7 +82,7 @@ public class MainActivity extends AppCompatActivity {
     private DrawerLayout drawerLayout;
     private TextView tvHeader, tvShareInfo, tvTreeTitle, tvBuildStatus;
     private EditText etSearchRepo;
-    private Button btnMenu, btnNotify, btnTheme, btnSelfUpdate, btnRefresh, btnToken, btnBack, btnPickFile, btnCreate, btnAllRepos;
+    private Button btnMenu, btnNotify, btnTheme, btnDownloadZip, btnSelfUpdate, btnRefresh, btnToken, btnBack, btnPickFile, btnCreate, btnAllRepos;
     private Button btnUploadShared, btnCancelShare;
     private LinearLayout shareBanner, layoutBuildStatus;
     private ProgressBar progressBar, pbBuild;
@@ -163,6 +169,7 @@ public class MainActivity extends AppCompatActivity {
         btnMenu = findViewById(R.id.btnMenu);
         btnNotify = findViewById(R.id.btnNotify);
         btnTheme = findViewById(R.id.btnTheme);
+        btnDownloadZip = findViewById(R.id.btnDownloadZip);
         btnSelfUpdate = findViewById(R.id.btnSelfUpdate);
         btnRefresh = findViewById(R.id.btnRefresh);
         btnToken = findViewById(R.id.btnToken);
@@ -200,6 +207,7 @@ public class MainActivity extends AppCompatActivity {
         });
         btnNotify.setOnClickListener(v -> toggleBuildNotification());
         btnTheme.setOnClickListener(v -> toggleTheme());
+        btnDownloadZip.setOnClickListener(v -> downloadCurrentRepoZip());
         btnToken.setOnClickListener(v -> showTokenDialog());
         btnRefresh.setOnClickListener(v -> reloadCurrent());
         btnSelfUpdate.setOnClickListener(v -> startSelfUpdateFlow());
@@ -280,6 +288,74 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 loadRepos();
             }
+        }
+    }
+
+    private void downloadCurrentRepoZip() {
+        if (api == null || currentRepo == null) return;
+        String repoShort = currentRepo.contains("/")
+                ? currentRepo.substring(currentRepo.lastIndexOf('/') + 1)
+                : currentRepo;
+        final String fileName = repoShort + ".zip";
+        final File tempZip = new File(getCacheDir(), "repo_export.zip");
+
+        setLoading(true);
+        Toast.makeText(this, "Скачивание " + fileName + "...", Toast.LENGTH_SHORT).show();
+
+        api.downloadRepoZip(currentRepo, tempZip, new GitHubApi.Callback<File>() {
+            @Override
+            public void onSuccess(File file) {
+                setLoading(false);
+                boolean saved = saveFileToDownloads(file, fileName);
+                hapticLight(recyclerView);
+                if (saved) {
+                    Toast.makeText(MainActivity.this, "Сохранено в Загрузки: " + fileName, Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(MainActivity.this, "Не удалось сохранить в Загрузки", Toast.LENGTH_LONG).show();
+                }
+            }
+
+            @Override
+            public void onError(String error) {
+                setLoading(false);
+                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private boolean saveFileToDownloads(File srcFile, String fileName) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, "application/zip");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) return false;
+
+                try (InputStream in = new FileInputStream(srcFile);
+                     OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    if (out == null) return false;
+                    byte[] buf = new byte[8192];
+                    int len;
+                    while ((len = in.read(buf)) != -1) out.write(buf, 0, len);
+                }
+                return true;
+            } else {
+                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (!dir.exists() && !dir.mkdirs()) return false;
+                File outFile = new File(dir, fileName);
+                try (InputStream in = new FileInputStream(srcFile);
+                     FileOutputStream out = new FileOutputStream(outFile)) {
+                    byte[] buf = new byte[8192];
+                    int len;
+                    while ((len = in.read(buf)) != -1) out.write(buf, 0, len);
+                }
+                return true;
+            }
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -1665,6 +1741,7 @@ public class MainActivity extends AppCompatActivity {
         etSearchRepo.setVisibility(inRepo ? View.GONE : View.VISIBLE);
         btnMenu.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         btnNotify.setVisibility(inRepo ? View.VISIBLE : View.GONE);
+        btnDownloadZip.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         layoutBuildStatus.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         btnBack.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         btnPickFile.setVisibility(inRepo ? View.VISIBLE : View.GONE);
