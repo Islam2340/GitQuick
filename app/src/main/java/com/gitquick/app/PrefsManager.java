@@ -12,17 +12,9 @@ public class PrefsManager {
     private static final String KEY_LAST_REPO = "last_repo";
     private static final String KEY_SELF_REPO = "self_repo";
     private static final String KEY_INSTALLED_RUN_ID = "installed_run_id";
-    private static final String KEY_THEME_MODE = "theme_mode"; // 1 = светлая (бумага), 2 = тёмная (тактильный)
+    private static final String KEY_THEME_MODE = "theme_mode";
     private static final String KEY_PINNED_REPOS = "pinned_repos";
     private static final String KEY_NOTIFY_BUILD = "notify_build_done";
-
-    public void saveNotifyBuildDone(boolean enabled) {
-        prefs.edit().putBoolean(KEY_NOTIFY_BUILD, enabled).apply();
-    }
-
-    public boolean isNotifyBuildDone() {
-        return prefs.getBoolean(KEY_NOTIFY_BUILD, false);
-    }
 
     private final SharedPreferences prefs;
 
@@ -71,7 +63,7 @@ public class PrefsManager {
     }
 
     public int getThemeMode() {
-        return prefs.getInt(KEY_THEME_MODE, 2); // По умолчанию тёмная (Тактильный)
+        return prefs.getInt(KEY_THEME_MODE, 2);
     }
 
     public Set<String> getPinnedRepos() {
@@ -94,5 +86,13 @@ public class PrefsManager {
         }
         prefs.edit().putStringSet(KEY_PINNED_REPOS, pinned).apply();
         return nowPinned;
+    }
+
+    public void saveNotifyBuildDone(boolean enabled) {
+        prefs.edit().putBoolean(KEY_NOTIFY_BUILD, enabled).apply();
+    }
+
+    public boolean isNotifyBuildDone() {
+        return prefs.getBoolean(KEY_NOTIFY_BUILD, false);
     }
 }
