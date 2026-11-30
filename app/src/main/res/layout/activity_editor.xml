@@ -12,8 +12,18 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:paddingHorizontal="6dp"
+        android:paddingHorizontal="4dp"
         android:paddingVertical="6dp">
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnBackEditor"
+            android:layout_width="32dp"
+            android:layout_height="34dp"
+            android:background="@android:color/transparent"
+            android:text="←"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:textColor="@color/text_primary" />
 
         <TextView
             android:id="@+id/tvFilePath"
@@ -29,7 +39,7 @@
 
         <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnFontSize"
-            android:layout_width="32dp"
+            android:layout_width="30dp"
             android:layout_height="34dp"
             android:background="@android:color/transparent"
             android:text="A"
@@ -39,7 +49,7 @@
 
         <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnUndoPaste"
-            android:layout_width="32dp"
+            android:layout_width="30dp"
             android:layout_height="34dp"
             android:background="@android:color/transparent"
             android:text="↶"
@@ -49,7 +59,7 @@
 
         <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnSearchToggle"
-            android:layout_width="34dp"
+            android:layout_width="32dp"
             android:layout_height="34dp"
             android:background="@android:color/transparent"
             android:text="🔍"
@@ -70,7 +80,7 @@
             android:id="@+id/btnSave"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="5dp"
             android:paddingHorizontal="10dp"
             android:background="@drawable/bg_btn_primary"
             android:text="Коммит"
