@@ -14,7 +14,7 @@ public class PrefsManager {
     private static final String KEY_INSTALLED_RUN_ID = "installed_run_id";
     private static final String KEY_THEME_MODE = "theme_mode"; // 1 = светлая (бумага), 2 = тёмная (тактильный)
     private static final String KEY_PINNED_REPOS = "pinned_repos";
-private static final String KEY_NOTIFY_BUILD = "notify_build_done";
+    private static final String KEY_NOTIFY_BUILD = "notify_build_done";
 
     public void saveNotifyBuildDone(boolean enabled) {
         prefs.edit().putBoolean(KEY_NOTIFY_BUILD, enabled).apply();
