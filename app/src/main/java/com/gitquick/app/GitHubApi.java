@@ -702,6 +702,36 @@ public class GitHubApi {
                 postError(cb, "Ошибка скачивания: " + e.getMessage());
             }
 
+    public void downloadRepoZip(String repo, File destFile, Callback<File> cb) {
+        String url = BASE_URL + "/repos/" + repo + "/zipball";
+        Request req = baseRequest(url).get().build();
+        client.newCall(req).enqueue(new okhttp3.Callback() {
+            @Override
+            public void onFailure(Call call, IOException e) {
+                postError(cb, "Ошибка скачивания ZIP: " + e.getMessage());
+            }
+
+            @Override
+            public void onResponse(Call call, Response response) throws IOException {
+                if (!response.isSuccessful() || response.body() == null) {
+                    postError(cb, "Не удалось скачать ZIP (HTTP " + response.code() + ")");
+                    return;
+                }
+                try (InputStream in = response.body().byteStream();
+                     FileOutputStream out = new FileOutputStream(destFile)) {
+                    byte[] buf = new byte[8192];
+                    int len;
+                    while ((len = in.read(buf)) != -1) {
+                        out.write(buf, 0, len);
+                    }
+                    postSuccess(cb, destFile);
+                } catch (Exception e) {
+                    postError(cb, "Ошибка сохранения ZIP: " + e.getMessage());
+                }
+            }
+        });
+    }
+
             @Override
             public void onResponse(Call call, Response response) throws IOException {
                 if (!response.isSuccessful() || response.body() == null) {
