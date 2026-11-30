@@ -1,13 +1,19 @@
 package com.gitquick.app;
 
+import android.Manifest;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -35,6 +41,10 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.app.AppCompatDelegate;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.view.GravityCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -57,13 +67,16 @@ import java.util.zip.ZipInputStream;
 
 public class MainActivity extends AppCompatActivity {
 
+    private static final String BUILD_CHANNEL_ID = "gitquick_build_channel";
+    private static final int REQ_POST_NOTIFICATIONS = 1042;
+
     private PrefsManager prefs;
     private GitHubApi api;
 
     private DrawerLayout drawerLayout;
     private TextView tvHeader, tvShareInfo, tvTreeTitle, tvBuildStatus;
     private EditText etSearchRepo;
-    private Button btnMenu, btnTheme, btnSelfUpdate, btnRefresh, btnToken, btnBack, btnPickFile, btnCreate, btnAllRepos;
+    private Button btnMenu, btnNotify, btnTheme, btnSelfUpdate, btnRefresh, btnToken, btnBack, btnPickFile, btnCreate, btnAllRepos;
     private Button btnUploadShared, btnCancelShare;
     private LinearLayout shareBanner, layoutBuildStatus;
     private ProgressBar progressBar, pbBuild;
@@ -75,20 +88,21 @@ public class MainActivity extends AppCompatActivity {
     private String currentRepo = null;
     private String currentPath = "";
 
+    private boolean notifyOnBuildDone = false;
+    private long watchedRunId = -1L;
+    private int nextNotificationId = 200;
+
     private final List<GitHubApi.RepoItem> allRepos = new ArrayList<>();
     private final List<RowData> rows = new ArrayList<>();
     private SimpleAdapter adapter;
 
-    // Дерево папок: все папки + отображаемые (с учётом свёрнутых) + набор свёрнутых путей
     private final List<String> allRepoFolders = new ArrayList<>();
     private final List<String> visibleTreeFolders = new ArrayList<>();
     private final Set<String> collapsedFolders = new HashSet<>();
     private TreeAdapter treeAdapter;
 
-    // Сохранение позиции прокрутки по ключу ("repos" или "repo:path")
     private final Map<String, Parcelable> scrollStates = new HashMap<>();
 
-    // Множественный выбор файлов и папок
     private boolean selectionMode = false;
     private final Set<String> selectedPaths = new LinkedHashSet<>();
 
@@ -138,6 +152,7 @@ public class MainActivity extends AppCompatActivity {
 
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        createNotificationChannel();
 
         drawerLayout = findViewById(R.id.drawerLayout);
         tvHeader = findViewById(R.id.tvHeader);
@@ -146,6 +161,7 @@ public class MainActivity extends AppCompatActivity {
         tvBuildStatus = findViewById(R.id.tvBuildStatus);
         etSearchRepo = findViewById(R.id.etSearchRepo);
         btnMenu = findViewById(R.id.btnMenu);
+        btnNotify = findViewById(R.id.btnNotify);
         btnTheme = findViewById(R.id.btnTheme);
         btnSelfUpdate = findViewById(R.id.btnSelfUpdate);
         btnRefresh = findViewById(R.id.btnRefresh);
@@ -179,6 +195,7 @@ public class MainActivity extends AppCompatActivity {
             exitSelectionMode();
             loadRepos();
         });
+        btnNotify.setOnClickListener(v -> toggleBuildNotification());
         btnTheme.setOnClickListener(v -> toggleTheme());
         btnToken.setOnClickListener(v -> showTokenDialog());
         btnRefresh.setOnClickListener(v -> reloadCurrent());
@@ -263,6 +280,98 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    // --- Уведомления о завершении сборки / ошибке ---
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    BUILD_CHANNEL_ID,
+                    "Статус сборок GitQuick",
+                    NotificationManager.IMPORTANCE_DEFAULT
+            );
+            channel.setDescription("Уведомление о готовности APK или ошибке сборки");
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) {
+                nm.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private void updateNotifyButtonIcon() {
+        btnNotify.setText(notifyOnBuildDone ? "🔔" : "🔕");
+    }
+
+    private void toggleBuildNotification() {
+        if (!notifyOnBuildDone) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    ActivityCompat.requestPermissions(
+                            this,
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                            REQ_POST_NOTIFICATIONS
+                    );
+                    return;
+                }
+            }
+            notifyOnBuildDone = true;
+            updateNotifyButtonIcon();
+            Toast.makeText(this, "Уведомление при завершении сборки включено", Toast.LENGTH_SHORT).show();
+            scheduleBuildCheck(1000);
+        } else {
+            notifyOnBuildDone = false;
+            watchedRunId = -1L;
+            updateNotifyButtonIcon();
+            Toast.makeText(this, "Уведомление о сборке выключено", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                notifyOnBuildDone = true;
+                updateNotifyButtonIcon();
+                Toast.makeText(this, "Уведомление при завершении сборки включено", Toast.LENGTH_SHORT).show();
+                scheduleBuildCheck(1000);
+            } else {
+                Toast.makeText(this, "Разрешение на уведомления не выдано", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void sendBuildFinishedNotification(String repoName, GitHubApi.WorkflowRun run) {
+        boolean isSuccess = "success".equals(run.conclusion);
+        String title = isSuccess
+                ? "APK готов: " + repoName
+                : "Ошибка сборки: " + repoName;
+        String msg = (run.commitMsg == null || run.commitMsg.trim().isEmpty())
+                ? run.name + " (#" + run.id + ")"
+                : run.commitMsg.trim();
+
+        Intent openIntent = new Intent(this, ActionsActivity.class);
+        openIntent.putExtra("repo", repoName);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pi = PendingIntent.getActivity(this, (int) (run.id % 100000), openIntent, flags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, BUILD_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(msg)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setAutoCancel(true)
+                .setContentIntent(pi);
+
+        try {
+            NotificationManagerCompat.from(this).notify(nextNotificationId++, builder.build());
+        } catch (SecurityException ignored) {}
+    }
+
     private void hapticLight(View v) {
         if (v != null) {
             v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
@@ -318,7 +427,15 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         saveScrollPosition();
+        if (!notifyOnBuildDone) {
+            buildHandler.removeCallbacks(buildPollRunnable);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
         buildHandler.removeCallbacks(buildPollRunnable);
+        super.onDestroy();
     }
 
     @Override
@@ -332,13 +449,13 @@ public class MainActivity extends AppCompatActivity {
         saveScrollPosition();
         exitSelectionMode();
         currentRepo = repo;
+        watchedRunId = -1L;
         tvTreeTitle.setText(repo);
         loadContents(repo, "");
         loadFolderTree(repo);
         scheduleBuildCheck(300);
     }
 
-    // --- Дерево папок с поддержкой свёртывания/развёртывания веток ---
     private void loadFolderTree(String repo) {
         if (api == null || repo == null) return;
         api.getRepoFolders(repo, new GitHubApi.Callback<List<String>>() {
@@ -395,7 +512,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // --- Множественный выбор файлов и папок ---
     private void enterSelectionMode(RowData initialItem) {
         selectionMode = true;
         selectedPaths.clear();
@@ -603,26 +719,36 @@ public class MainActivity extends AppCompatActivity {
                 }
                 GitHubApi.WorkflowRun latest = runs.get(0);
                 if (!"completed".equals(latest.status)) {
+                    watchedRunId = latest.id;
                     pbBuild.setVisibility(View.VISIBLE);
                     tvBuildStatus.setText("Build");
                     scheduleBuildCheck(5000);
-                } else if ("success".equals(latest.conclusion)) {
-                    pbBuild.setVisibility(View.GONE);
-                    tvBuildStatus.setText("✅ APK");
                 } else {
+                    if (notifyOnBuildDone && watchedRunId == latest.id) {
+                        sendBuildFinishedNotification(targetRepo, latest);
+                        notifyOnBuildDone = false;
+                        watchedRunId = -1L;
+                        updateNotifyButtonIcon();
+                    }
                     pbBuild.setVisibility(View.GONE);
-                    tvBuildStatus.setText("❌ Ошибка");
+                    if ("success".equals(latest.conclusion)) {
+                        tvBuildStatus.setText("✅ APK");
+                    } else {
+                        tvBuildStatus.setText("❌ Ошибка");
+                    }
                 }
             }
 
             @Override
             public void onError(String error) {
                 pbBuild.setVisibility(View.GONE);
+                if (notifyOnBuildDone) {
+                    scheduleBuildCheck(5000);
+                }
             }
         });
     }
 
-    // --- Контекстное меню для одиночного файла и папки ---
     private void showFileActionsDialog(RowData item) {
         String[] options = {"☑️ Выбрать несколько", "✏️ Изменить", "📝 Переименовать", "🗑️ Удалить"};
         new AlertDialog.Builder(this)
@@ -866,7 +992,6 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    // --- Работа с ZIP-архивами и обычной загрузкой ---
     private void handlePickedUris(List<Uri> uris, boolean fromShare) {
         hapticLight(btnPickFile);
         if (uris.size() == 1) {
@@ -1394,6 +1519,9 @@ public class MainActivity extends AppCompatActivity {
         exitSelectionMode();
         currentRepo = null;
         currentPath = "";
+        notifyOnBuildDone = false;
+        watchedRunId = -1L;
+        updateNotifyButtonIcon();
         prefs.saveLastRepo("");
         allRepoFolders.clear();
         visibleTreeFolders.clear();
@@ -1533,6 +1661,7 @@ public class MainActivity extends AppCompatActivity {
         }
         etSearchRepo.setVisibility(inRepo ? View.GONE : View.VISIBLE);
         btnMenu.setVisibility(inRepo ? View.VISIBLE : View.GONE);
+        btnNotify.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         layoutBuildStatus.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         btnBack.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         btnPickFile.setVisibility(inRepo ? View.VISIBLE : View.GONE);
