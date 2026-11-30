@@ -82,8 +82,17 @@
                 android:background="@android:color/transparent"
                 android:text="🌓"
                 android:textSize="15sp" />
+         
+   <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnNotify"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@android:color/transparent"
+                android:text="🔕"
+                android:textSize="14sp"
+                android:visibility="gone" />
 
-            <androidx.appcompat.widget.AppCompatButton
+          <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnSelfUpdate"
                 android:layout_width="34dp"
                 android:layout_height="34dp"
