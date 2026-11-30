@@ -92,6 +92,15 @@
                 android:textSize="14sp"
                 android:visibility="gone" />
 
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnDownloadZip"
+                android:layout_width="32dp"
+                android:layout_height="34dp"
+                android:background="@android:color/transparent"
+                android:text="📦"
+                android:textSize="13sp"
+                android:visibility="gone" />
+
           <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnSelfUpdate"
                 android:layout_width="34dp"
