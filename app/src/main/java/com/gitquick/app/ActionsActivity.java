@@ -6,7 +6,6 @@ import android.animation.ValueAnimator;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
-import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -16,6 +15,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -170,6 +170,55 @@ public class ActionsActivity extends AppCompatActivity {
                 })
                 .setNegativeButton("Нет", null)
                 .show();
+    }
+
+    private void promptRevertToPreviousCommit(GitHubApi.WorkflowRun run) {
+        String branch = (run.headBranch == null || run.headBranch.isEmpty()) ? "main" : run.headBranch;
+        progressBar.setVisibility(View.VISIBLE);
+
+        api.getPreviousCommit(repo, branch, new GitHubApi.PreviousCommitCallback() {
+            @Override
+            public void onFound(String parentSha, String parentMessage) {
+                progressBar.setVisibility(View.GONE);
+                String shortSha = parentSha.length() > 7 ? parentSha.substring(0, 7) : parentSha;
+                String msg = (parentMessage == null || parentMessage.trim().isEmpty())
+                        ? "(без сообщения)"
+                        : parentMessage.trim();
+
+                new AlertDialog.Builder(ActionsActivity.this)
+                        .setTitle("Откатить на предыдущую версию?")
+                        .setMessage("Ветка: " + branch
+                                + "\nКоммит: " + shortSha + " — " + msg
+                                + "\n\nВетка будет возвращена к этому коммиту.")
+                        .setPositiveButton("Откатить", (d, w) -> {
+                            progressBar.setVisibility(View.VISIBLE);
+                            api.resetBranchToCommit(repo, branch, parentSha, new GitHubApi.Callback<Void>() {
+                                @Override
+                                public void onSuccess(Void result) {
+                                    progressBar.setVisibility(View.GONE);
+                                    Toast.makeText(ActionsActivity.this,
+                                            "Ветка " + branch + " откачена на " + shortSha,
+                                            Toast.LENGTH_SHORT).show();
+                                    pollHandler.postDelayed(() -> loadRuns(true), 2000L);
+                                }
+
+                                @Override
+                                public void onError(String error) {
+                                    progressBar.setVisibility(View.GONE);
+                                    Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        })
+                        .setNegativeButton("Отмена", null)
+                        .show();
+            }
+
+            @Override
+            public void onError(String error) {
+                progressBar.setVisibility(View.GONE);
+                Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private void triggerLatestWorkflow() {
@@ -526,11 +575,11 @@ public class ActionsActivity extends AppCompatActivity {
             if (!"completed".equals(r.status)) {
                 badgeText = "RUN";
                 badgeColor = Color.parseColor("#EA580C");
-                h.tvSubtitle.setText(r.name + " • идёт сборка (нажми для отмены)");
+                h.tvSubtitle.setText(r.name + " • тап — отмена, зажать — откат");
             } else if ("success".equals(r.conclusion)) {
                 badgeText = "OK";
                 badgeColor = Color.parseColor("#16A34A");
-                h.tvSubtitle.setText(r.name + " • нажми — установить, зажми — сохранить");
+                h.tvSubtitle.setText(r.name + " • тап — установить, зажать — сохранить");
             } else {
                 badgeText = "ERR";
                 badgeColor = Color.parseColor("#DC2626");
@@ -545,8 +594,16 @@ public class ActionsActivity extends AppCompatActivity {
 
             h.itemView.setOnClickListener(v -> onRunClicked(r));
             h.itemView.setOnLongClickListener(v -> {
-                if ("completed".equals(r.status) && "success".equals(r.conclusion)) {
-                    v.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+                v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+                if (!"completed".equals(r.status)) {
+                    new AlertDialog.Builder(ActionsActivity.this)
+                            .setTitle("Сборка #" + r.id)
+                            .setItems(new String[]{"Откатить на предыдущую версию"}, (d, which) ->
+                                    promptRevertToPreviousCommit(r))
+                            .show();
+                    return true;
+                }
+                if ("success".equals(r.conclusion)) {
                     onRunLongClicked(r);
                     return true;
                 }
