@@ -20,6 +20,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcelable;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.Editable;
@@ -57,7 +58,6 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -122,6 +122,13 @@ public class MainActivity extends AppCompatActivity {
             registerForActivityResult(new ActivityResultContracts.OpenMultipleDocuments(), uris -> {
                 if (uris != null && !uris.isEmpty() && currentRepo != null) {
                     handlePickedUris(uris, false);
+                }
+            });
+
+    private final ActivityResultLauncher<Uri> folderTreePicker =
+            registerForActivityResult(new ActivityResultContracts.OpenDocumentTree(), treeUri -> {
+                if (treeUri != null && currentRepo != null) {
+                    importPickedFolderTree(treeUri);
                 }
             });
 
@@ -207,7 +214,9 @@ public class MainActivity extends AppCompatActivity {
         });
         btnNotify.setOnClickListener(v -> toggleBuildNotification());
         btnTheme.setOnClickListener(v -> toggleTheme());
-        btnDownloadZip.setOnClickListener(v -> downloadCurrentRepoZip());
+        if (btnDownloadZip != null) {
+            btnDownloadZip.setOnClickListener(v -> downloadRepoZipByName(currentRepo));
+        }
         btnToken.setOnClickListener(v -> showTokenDialog());
         btnRefresh.setOnClickListener(v -> reloadCurrent());
         btnSelfUpdate.setOnClickListener(v -> startSelfUpdateFlow());
@@ -291,18 +300,19 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void downloadCurrentRepoZip() {
-        if (api == null || currentRepo == null) return;
-        String repoShort = currentRepo.contains("/")
-                ? currentRepo.substring(currentRepo.lastIndexOf('/') + 1)
-                : currentRepo;
+    // --- Скачивание ZIP-архива репозитория в Downloads ---
+    private void downloadRepoZipByName(String repoFullName) {
+        if (api == null || repoFullName == null || repoFullName.isEmpty()) return;
+        String repoShort = repoFullName.contains("/")
+                ? repoFullName.substring(repoFullName.lastIndexOf('/') + 1)
+                : repoFullName;
         final String fileName = repoShort + ".zip";
         final File tempZip = new File(getCacheDir(), "repo_export.zip");
 
         setLoading(true);
         Toast.makeText(this, "Скачивание " + fileName + "...", Toast.LENGTH_SHORT).show();
 
-        api.downloadRepoZip(currentRepo, tempZip, new GitHubApi.Callback<File>() {
+        api.downloadRepoZip(repoFullName, tempZip, new GitHubApi.Callback<File>() {
             @Override
             public void onSuccess(File file) {
                 setLoading(false);
@@ -347,7 +357,7 @@ public class MainActivity extends AppCompatActivity {
                 if (!dir.exists() && !dir.mkdirs()) return false;
                 File outFile = new File(dir, fileName);
                 try (InputStream in = new FileInputStream(srcFile);
-                     FileOutputStream out = new FileOutputStream(outFile)) {
+                     OutputStream out = new FileOutputStream(outFile)) {
                     byte[] buf = new byte[8192];
                     int len;
                     while ((len = in.read(buf)) != -1) out.write(buf, 0, len);
@@ -357,6 +367,78 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    // --- Загрузка целой папки с компьютера/проводника ---
+    private void importPickedFolderTree(Uri treeUri) {
+        setLoading(true);
+        tvHeader.setText("Сканирование папки...");
+
+        new Thread(() -> {
+            List<ZipFileItem> collected = new ArrayList<>();
+            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            String rootName = queryDocumentName(treeUri, DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId));
+            String basePrefix = (rootName == null || rootName.isEmpty()) ? "" : rootName;
+            collectFolderFilesRecursive(treeUri, rootDocId, basePrefix, collected);
+
+            runOnUiThread(() -> {
+                setLoading(false);
+                updateUiState();
+                if (collected.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "В выбранной папке нет файлов", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                uploadZipItemsSequentially(collected, 0, false);
+            });
+        }).start();
+    }
+
+    private void collectFolderFilesRecursive(Uri treeUri, String parentDocId, String relPrefix, List<ZipFileItem> out) {
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] projection = {
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+
+        try (Cursor c = getContentResolver().query(childrenUri, projection, null, null, null)) {
+            if (c == null) return;
+            int idCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+            int nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+            int mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
+
+            while (c.moveToNext()) {
+                if (idCol < 0 || nameCol < 0) continue;
+                String docId = c.getString(idCol);
+                String name = c.getString(nameCol);
+                String mime = mimeCol >= 0 ? c.getString(mimeCol) : "";
+                if (name == null || name.isEmpty() || "__MACOSX".equals(name) || ".DS_Store".equals(name)) {
+                    continue;
+                }
+
+                String nextRel = relPrefix.isEmpty() ? name : (relPrefix + "/" + name);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    collectFolderFilesRecursive(treeUri, docId, nextRel, out);
+                } else {
+                    Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                    byte[] bytes = readUriBytes(docUri);
+                    if (bytes != null) {
+                        out.add(new ZipFileItem(nextRel, bytes));
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private String queryDocumentName(Uri treeUri, Uri docUri) {
+        try (Cursor c = getContentResolver().query(docUri,
+                new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                if (idx >= 0) return c.getString(idx);
+            }
+        } catch (Exception ignored) {}
+        return "";
     }
 
     private void createNotificationChannel() {
@@ -1174,7 +1256,7 @@ public class MainActivity extends AppCompatActivity {
         if (index >= items.size()) {
             if (fromShare) clearSharedData();
             hapticLight(recyclerView);
-            Toast.makeText(this, "Загружено из архива: " + items.size(), Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Загружено файлов: " + items.size(), Toast.LENGTH_SHORT).show();
             loadContents(currentRepo, currentPath);
             loadFolderTree(currentRepo);
             scheduleBuildCheck(2500);
@@ -1183,7 +1265,7 @@ public class MainActivity extends AppCompatActivity {
         ZipFileItem item = items.get(index);
         String targetPath = currentPath.isEmpty() ? item.relativePath : currentPath + "/" + item.relativePath;
         setLoading(true);
-        tvHeader.setText("Архив " + (index + 1) + "/" + items.size() + ": " + item.relativePath);
+        tvHeader.setText("Загрузка " + (index + 1) + "/" + items.size() + ": " + item.relativePath);
 
         api.uploadFile(currentRepo, targetPath, item.bytes, null, "Upload " + item.relativePath, new GitHubApi.Callback<String>() {
             @Override
@@ -1203,6 +1285,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void showCreateMenuDialog() {
         String[] options = {
+                "📁 Загрузить папку",
                 "📋 Файл из буфера обмена",
                 "📄 Новый пустой файл",
                 "📁 Новая папка"
@@ -1210,9 +1293,10 @@ public class MainActivity extends AppCompatActivity {
         new AlertDialog.Builder(this)
                 .setTitle("Создать в " + (currentPath.isEmpty() ? "корне" : currentPath))
                 .setItems(options, (d, which) -> {
-                    if (which == 0) showNewFileFromClipboardDialog();
-                    else if (which == 1) showCreateEmptyFileDialog();
-                    else if (which == 2) showCreateFolderDialog();
+                    if (which == 0) folderTreePicker.launch(null);
+                    else if (which == 1) showNewFileFromClipboardDialog();
+                    else if (which == 2) showCreateEmptyFileDialog();
+                    else if (which == 3) showCreateFolderDialog();
                 })
                 .show();
     }
@@ -1740,8 +1824,8 @@ public class MainActivity extends AppCompatActivity {
         }
         etSearchRepo.setVisibility(inRepo ? View.GONE : View.VISIBLE);
         btnMenu.setVisibility(inRepo ? View.VISIBLE : View.GONE);
-        btnNotify.setVisibility(inRepo ? View.VISIBLE : View.GONE);
-        btnDownloadZip.setVisibility(inRepo ? View.VISIBLE : View.GONE);
+        if (btnNotify != null) btnNotify.setVisibility(inRepo ? View.VISIBLE : View.GONE);
+        if (btnDownloadZip != null) btnDownloadZip.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         layoutBuildStatus.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         btnBack.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         btnPickFile.setVisibility(inRepo ? View.VISIBLE : View.GONE);
@@ -1842,15 +1926,20 @@ public class MainActivity extends AppCompatActivity {
             h.itemView.setOnLongClickListener(v -> {
                 hapticLight(v);
                 if ("repo".equals(item.type)) {
-                    String actionTitle = item.pinned ? "Открепить репозиторий" : "Закрепить наверху";
+                    String pinAction = item.pinned ? "Открепить репозиторий" : "Закрепить наверху";
+                    String[] repoOptions = {pinAction, "Скачать ZIP"};
                     new AlertDialog.Builder(MainActivity.this)
                             .setTitle(item.title)
-                            .setItems(new String[]{actionTitle}, (d, which) -> {
-                                boolean nowPinned = prefs.togglePinRepo(item.path);
-                                Toast.makeText(MainActivity.this,
-                                        nowPinned ? "Закреплено наверху" : "Откреплено",
-                                        Toast.LENGTH_SHORT).show();
-                                renderRepoList(etSearchRepo.getText().toString());
+                            .setItems(repoOptions, (d, which) -> {
+                                if (which == 0) {
+                                    boolean nowPinned = prefs.togglePinRepo(item.path);
+                                    Toast.makeText(MainActivity.this,
+                                            nowPinned ? "Закреплено наверху" : "Откреплено",
+                                            Toast.LENGTH_SHORT).show();
+                                    renderRepoList(etSearchRepo.getText().toString());
+                                } else if (which == 1) {
+                                    downloadRepoZipByName(item.path);
+                                }
                             })
                             .show();
                 } else if (selectionMode) {
