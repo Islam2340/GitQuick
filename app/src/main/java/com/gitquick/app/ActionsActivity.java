@@ -5,11 +5,17 @@ import android.animation.PropertyValuesHolder;
 import android.animation.ValueAnimator;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -19,6 +25,8 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
@@ -26,8 +34,14 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 public class ActionsActivity extends AppCompatActivity {
 
@@ -49,6 +63,18 @@ public class ActionsActivity extends AppCompatActivity {
     private ObjectAnimator pulseAnimator;
     private final Handler pollHandler = new Handler(Looper.getMainLooper());
     private final Runnable pollRunnable = () -> loadRuns(true);
+
+    private File pendingExportApkFile = null;
+    private String pendingExportApkName = "app.apk";
+
+    private final ActivityResultLauncher<String> saveApkToCustomFolderLauncher =
+            registerForActivityResult(new ActivityResultContracts.CreateDocument("application/vnd.android.package-archive"), uri -> {
+                if (uri != null && pendingExportApkFile != null && pendingExportApkFile.exists()) {
+                    boolean ok = copyFileToUri(pendingExportApkFile, uri);
+                    Toast.makeText(this, ok ? "APK сохранён в выбранную папку" : "Ошибка сохранения APK", Toast.LENGTH_LONG).show();
+                }
+                pendingExportApkFile = null;
+            });
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -313,6 +339,134 @@ public class ActionsActivity extends AppCompatActivity {
         });
     }
 
+    private void onRunLongClicked(GitHubApi.WorkflowRun run) {
+        if (!"completed".equals(run.status) || !"success".equals(run.conclusion)) {
+            return;
+        }
+        String[] options = {"Сохранить APK в Downloads", "Выбрать папку..."};
+        new AlertDialog.Builder(this)
+                .setTitle("Сборка #" + run.id)
+                .setItems(options, (d, which) -> downloadApkAndSave(run, which == 0))
+                .show();
+    }
+
+    private void downloadApkAndSave(GitHubApi.WorkflowRun run, boolean toDownloads) {
+        progressBar.setVisibility(View.VISIBLE);
+        api.getArtifacts(repo, run.id, new GitHubApi.Callback<List<GitHubApi.ArtifactItem>>() {
+            @Override
+            public void onSuccess(List<GitHubApi.ArtifactItem> artifacts) {
+                if (artifacts.isEmpty()) {
+                    progressBar.setVisibility(View.GONE);
+                    Toast.makeText(ActionsActivity.this, "Артефакты не найдены", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                GitHubApi.ArtifactItem art = artifacts.get(0);
+                File zipFile = new File(getCacheDir(), "artifact_export_" + run.id + ".zip");
+                api.downloadArtifact(art.downloadUrl, zipFile, new GitHubApi.Callback<File>() {
+                    @Override
+                    public void onSuccess(File file) {
+                        progressBar.setVisibility(View.GONE);
+                        File extractedApk = extractFirstApk(file, run.id);
+                        if (extractedApk == null) {
+                            Toast.makeText(ActionsActivity.this, "APK внутри архива не найден", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        String repoShort = (repo != null && repo.contains("/"))
+                                ? repo.substring(repo.lastIndexOf('/') + 1)
+                                : (repo != null ? repo : "app");
+                        String outName = repoShort + "-" + run.id + ".apk";
+
+                        if (toDownloads) {
+                            boolean saved = saveApkToDownloads(extractedApk, outName);
+                            Toast.makeText(ActionsActivity.this,
+                                    saved ? "Сохранено в Downloads: " + outName : "Не удалось сохранить в Downloads",
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            pendingExportApkFile = extractedApk;
+                            pendingExportApkName = outName;
+                            saveApkToCustomFolderLauncher.launch(outName);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String error) {
+                        progressBar.setVisibility(View.GONE);
+                        Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+
+            @Override
+            public void onError(String error) {
+                progressBar.setVisibility(View.GONE);
+                Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private File extractFirstApk(File zipFile, long runId) {
+        File outApk = new File(getCacheDir(), "exported_" + runId + ".apk");
+        try (ZipInputStream zis = new ZipInputStream(new FileInputStream(zipFile))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (!entry.isDirectory() && entry.getName().toLowerCase().endsWith(".apk")) {
+                    try (FileOutputStream fos = new FileOutputStream(outApk)) {
+                        byte[] buf = new byte[8192];
+                        int len;
+                        while ((len = zis.read(buf)) != -1) {
+                            fos.write(buf, 0, len);
+                        }
+                    }
+                    zis.closeEntry();
+                    return outApk;
+                }
+                zis.closeEntry();
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private boolean saveApkToDownloads(File apkFile, String fileName) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) return false;
+                return copyFileToUri(apkFile, uri);
+            } else {
+                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (!dir.exists() && !dir.mkdirs()) return false;
+                File outFile = new File(dir, fileName);
+                try (InputStream in = new FileInputStream(apkFile);
+                     OutputStream out = new FileOutputStream(outFile)) {
+                    byte[] buf = new byte[8192];
+                    int len;
+                    while ((len = in.read(buf)) != -1) out.write(buf, 0, len);
+                }
+                return true;
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean copyFileToUri(File srcFile, Uri destUri) {
+        try (InputStream in = new FileInputStream(srcFile);
+             OutputStream out = getContentResolver().openOutputStream(destUri)) {
+            if (out == null) return false;
+            byte[] buf = new byte[8192];
+            int len;
+            while ((len = in.read(buf)) != -1) out.write(buf, 0, len);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void showFailureLogDialog(GitHubApi.WorkflowRun run) {
         progressBar.setVisibility(View.VISIBLE);
         api.getFailedJobLog(repo, run.id, new GitHubApi.Callback<String>() {
@@ -376,7 +530,7 @@ public class ActionsActivity extends AppCompatActivity {
             } else if ("success".equals(r.conclusion)) {
                 badgeText = "OK";
                 badgeColor = Color.parseColor("#16A34A");
-                h.tvSubtitle.setText(r.name + " • нажми, чтобы скачать APK");
+                h.tvSubtitle.setText(r.name + " • нажми — установить, зажми — сохранить");
             } else {
                 badgeText = "ERR";
                 badgeColor = Color.parseColor("#DC2626");
@@ -390,6 +544,14 @@ public class ActionsActivity extends AppCompatActivity {
             }
 
             h.itemView.setOnClickListener(v -> onRunClicked(r));
+            h.itemView.setOnLongClickListener(v -> {
+                if ("completed".equals(r.status) && "success".equals(r.conclusion)) {
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+                    onRunLongClicked(r);
+                    return true;
+                }
+                return false;
+            });
         }
 
         @Override
