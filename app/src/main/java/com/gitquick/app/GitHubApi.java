@@ -555,6 +555,83 @@ public class GitHubApi {
             postError(cb, "Ошибка запроса: " + e.getMessage());
         }
     }
+    public interface PreviousCommitCallback {
+        void onFound(String parentSha, String parentMessage);
+        void onError(String error);
+    }
+
+    public void getPreviousCommit(String repo, String branch, PreviousCommitCallback cb) {
+        String safeBranch = (branch == null || branch.isEmpty()) ? "main" : branch;
+        String url = BASE_URL + "/repos/" + repo + "/commits?sha=" + Uri.encode(safeBranch) + "&per_page=2";
+        Request req = baseRequest(url).get().build();
+
+        client.newCall(req).enqueue(new okhttp3.Callback() {
+            @Override
+            public void onFailure(Call call, IOException e) {
+                postError(new Callback<Void>() {
+                    @Override public void onSuccess(Void r) {}
+                    @Override public void onError(String err) { cb.onError(err); }
+                }, "Ошибка сети: " + e.getMessage());
+            }
+
+            @Override
+            public void onResponse(Call call, Response response) throws IOException {
+                String body = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    mainHandler.post(() -> cb.onError("Не удалось получить коммиты (HTTP " + response.code() + ")"));
+                    return;
+                }
+                try {
+                    JSONArray arr = new JSONArray(body);
+                    if (arr.length() < 2) {
+                        mainHandler.post(() -> cb.onError("Нет предыдущего коммита для отката"));
+                        return;
+                    }
+                    JSONObject prev = arr.getJSONObject(1);
+                    String sha = prev.getString("sha");
+                    JSONObject commitObj = prev.optJSONObject("commit");
+                    String msg = commitObj != null ? commitObj.optString("message", "") : "";
+                    String firstLine = msg.split("\n")[0];
+                    mainHandler.post(() -> cb.onFound(sha, firstLine));
+                } catch (Exception e) {
+                    mainHandler.post(() -> cb.onError("Ошибка разбора коммитов: " + e.getMessage()));
+                }
+            }
+        });
+    }
+
+    public void resetBranchToCommit(String repo, String branch, String targetSha, Callback<Void> cb) {
+        String safeBranch = (branch == null || branch.isEmpty()) ? "main" : branch;
+        String url = BASE_URL + "/repos/" + repo + "/git/refs/heads/" + encodePath(safeBranch);
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("sha", targetSha);
+            payload.put("force", true);
+
+            Request req = baseRequest(url)
+                    .patch(RequestBody.create(payload.toString(), JSON_TYPE))
+                    .build();
+
+            client.newCall(req).enqueue(new okhttp3.Callback() {
+                @Override
+                public void onFailure(Call call, IOException e) {
+                    postError(cb, "Ошибка отката ветки: " + e.getMessage());
+                }
+
+                @Override
+                public void onResponse(Call call, Response response) throws IOException {
+                    String body = response.body() != null ? response.body().string() : "";
+                    if (!response.isSuccessful()) {
+                        postError(cb, "Не удалось откатить (" + response.code() + "): " + body);
+                        return;
+                    }
+                    postSuccess(cb, null);
+                }
+            });
+        } catch (Exception e) {
+            postError(cb, "Ошибка запроса отката: " + e.getMessage());
+        }
+    }
 
     public void cancelWorkflowRun(String repo, long runId, Callback<Void> cb) {
         String url = BASE_URL + "/repos/" + repo + "/actions/runs/" + runId + "/cancel";
