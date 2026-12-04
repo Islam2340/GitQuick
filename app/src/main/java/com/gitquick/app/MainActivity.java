@@ -346,14 +346,13 @@ public class MainActivity extends AppCompatActivity {
             public void onSuccess(GitHubApi.FileData data) {
                 setLoading(false);
                 byte[] imgBytes = null;
-                if (data.contentBase64 != null && !data.contentBase64.isEmpty()) {
+                if (data.text != null && !data.text.isEmpty()) {
                     try {
-                        String cleanB64 = data.contentBase64.replaceAll("\\s+", "");
-                        imgBytes = Base64.decode(cleanB64, Base64.DEFAULT);
+                        imgBytes = Base64.decode(data.text.replaceAll("\\s+", ""), Base64.DEFAULT);
                     } catch (Exception ignored) {}
-                }
-                if ((imgBytes == null || imgBytes.length == 0) && data.text != null) {
-                    imgBytes = data.text.getBytes(StandardCharsets.ISO_8859_1);
+                    if (imgBytes == null || imgBytes.length == 0) {
+                        imgBytes = data.text.getBytes(StandardCharsets.ISO_8859_1);
+                    }
                 }
                 if (imgBytes == null || imgBytes.length == 0) {
                     Toast.makeText(MainActivity.this, "Не удалось декодировать картинку", Toast.LENGTH_LONG).show();
@@ -526,13 +525,15 @@ public class MainActivity extends AppCompatActivity {
             public void onSuccess(GitHubApi.FileData data) {
                 setLoading(false);
                 byte[] raw = null;
-                if (data.contentBase64 != null && !data.contentBase64.isEmpty()) {
+                if (data.text != null && !data.text.isEmpty()) {
                     try {
-                        raw = Base64.decode(data.contentBase64.replaceAll("\\s+", ""), Base64.DEFAULT);
+                        raw = Base64.decode(data.text.replaceAll("\\s+", ""), Base64.DEFAULT);
                     } catch (Exception ignored) {}
-                }
-                if (raw == null) {
-                    raw = data.text != null ? data.text.getBytes(StandardCharsets.UTF_8) : new byte[0];
+                    if (raw == null) {
+                        raw = data.text.getBytes(StandardCharsets.UTF_8);
+                    }
+                } else {
+                    raw = new byte[0];
                 }
                 File tmp = new File(getCacheDir(), "dl_" + System.currentTimeMillis() + "_" + fileName);
                 try (FileOutputStream fos = new FileOutputStream(tmp)) {
