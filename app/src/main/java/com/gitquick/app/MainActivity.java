@@ -1804,7 +1804,7 @@ public class MainActivity extends AppCompatActivity {
         try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
-                String name = entry.getName().replace("\", "/").replaceAll("^/+", "");
+                String name = entry.getName().replace("\\", "/").replaceAll("^/+", "");
                 if (!entry.isDirectory()
                         && !name.isEmpty()
                         && !name.startsWith("__MACOSX/")
