@@ -13,6 +13,10 @@ import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.RingtoneManager;
+import android.media.ToneGenerator;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -58,9 +62,9 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -74,7 +78,7 @@ import java.util.zip.ZipInputStream;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final String BUILD_CHANNEL_ID = "gitquick_build_channel";
+    private static final String BUILD_CHANNEL_ID = "gitquick_build_channel_v2";
     private static final int REQ_POST_NOTIFICATIONS = 1042;
 
     private PrefsManager prefs;
@@ -96,6 +100,7 @@ public class MainActivity extends AppCompatActivity {
     private String currentPath = "";
 
     private boolean notifyOnBuildDone = false;
+    private long lastNotifiedRunId = -1L;
     private long watchedRunId = -1L;
     private int nextNotificationId = 200;
 
@@ -196,6 +201,7 @@ public class MainActivity extends AppCompatActivity {
 
         notifyOnBuildDone = prefs.isNotifyBuildDone();
         updateNotifyButtonIcon();
+        applyToolbarButtonIcons();
 
         listLayoutManager = new LinearLayoutManager(this);
         adapter = new SimpleAdapter();
@@ -298,10 +304,30 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 loadRepos();
             }
+            if (notifyOnBuildDone) {
+                scheduleBuildCheck(1000);
+            }
         }
     }
 
-    // --- Скачивание ZIP-архива репозитория в Downloads ---
+    private void applyToolbarButtonIcons() {
+        applyDrawableIfExists(btnTheme, "ic_btn_theme");
+        applyDrawableIfExists(btnDownloadZip, "ic_btn_zip");
+        applyDrawableIfExists(btnSelfUpdate, "ic_btn_upload");
+        applyDrawableIfExists(btnRefresh, "ic_btn_refresh");
+        applyDrawableIfExists(btnToken, "ic_btn_token");
+        updateNotifyButtonIcon();
+    }
+
+    private void applyDrawableIfExists(Button btn, String drawableName) {
+        if (btn == null) return;
+        int resId = getResources().getIdentifier(drawableName, "drawable", getPackageName());
+        if (resId != 0) {
+            btn.setText("");
+            btn.setBackgroundResource(resId);
+        }
+    }
+
     private void downloadRepoZipByName(String repoFullName) {
         if (api == null || repoFullName == null || repoFullName.isEmpty()) return;
         String repoShort = repoFullName.contains("/")
@@ -358,7 +384,7 @@ public class MainActivity extends AppCompatActivity {
                 if (!dir.exists() && !dir.mkdirs()) return false;
                 File outFile = new File(dir, fileName);
                 try (InputStream in = new FileInputStream(srcFile);
-                     OutputStream out = new FileOutputStream(outFile)) {
+                     FileOutputStream out = new FileOutputStream(outFile)) {
                     byte[] buf = new byte[8192];
                     int len;
                     while ((len = in.read(buf)) != -1) out.write(buf, 0, len);
@@ -370,7 +396,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // --- Загрузка целой папки с компьютера/проводника ---
     private void importPickedFolderTree(Uri treeUri) {
         setLoading(true);
         tvHeader.setText("Сканирование папки...");
@@ -449,7 +474,15 @@ public class MainActivity extends AppCompatActivity {
                     "Статус сборок GitQuick",
                     NotificationManager.IMPORTANCE_DEFAULT
             );
-            channel.setDescription("Уведомление о готовности APK или ошибке сборки");
+            channel.setDescription("Уведомление и звуковой сигнал о готовности APK или ошибке сборки");
+            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            if (soundUri != null) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build();
+                channel.setSound(soundUri, attrs);
+            }
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (nm != null) {
                 nm.createNotificationChannel(channel);
@@ -457,8 +490,34 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void playShortBeep(boolean success) {
+        new Thread(() -> {
+            ToneGenerator tg = null;
+            try {
+                tg = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85);
+                tg.startTone(success ? ToneGenerator.TONE_PROP_ACK : ToneGenerator.TONE_PROP_NACK, 180);
+                Thread.sleep(220);
+            } catch (Exception ignored) {
+            } finally {
+                if (tg != null) {
+                    try {
+                        tg.release();
+                    } catch (Exception ignored) {}
+                }
+            }
+        }).start();
+    }
+
     private void updateNotifyButtonIcon() {
-        btnNotify.setText(notifyOnBuildDone ? "🔔" : "🔕");
+        if (btnNotify == null) return;
+        int resId = getResources().getIdentifier("ic_btn_notify", "drawable", getPackageName());
+        if (resId != 0) {
+            btnNotify.setText("");
+            btnNotify.setBackgroundResource(resId);
+            btnNotify.setAlpha(notifyOnBuildDone ? 1.0f : 0.45f);
+        } else {
+            btnNotify.setText(notifyOnBuildDone ? "🔔" : "🔕");
+        }
     }
 
     private void toggleBuildNotification() {
@@ -477,14 +536,15 @@ public class MainActivity extends AppCompatActivity {
             notifyOnBuildDone = true;
             prefs.saveNotifyBuildDone(true);
             updateNotifyButtonIcon();
-            Toast.makeText(this, "Уведомление при завершении сборки включено", Toast.LENGTH_SHORT).show();
+            playShortBeep(true);
+            Toast.makeText(this, "Уведомления о сборках включены для всех репозиториев", Toast.LENGTH_SHORT).show();
             scheduleBuildCheck(1000);
         } else {
             notifyOnBuildDone = false;
             watchedRunId = -1L;
             prefs.saveNotifyBuildDone(false);
             updateNotifyButtonIcon();
-            Toast.makeText(this, "Уведомление о сборке выключено", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Уведомления о сборках выключены", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -496,7 +556,8 @@ public class MainActivity extends AppCompatActivity {
                 notifyOnBuildDone = true;
                 prefs.saveNotifyBuildDone(true);
                 updateNotifyButtonIcon();
-                Toast.makeText(this, "Уведомление при завершении сборки включено", Toast.LENGTH_SHORT).show();
+                playShortBeep(true);
+                Toast.makeText(this, "Уведомления о сборках включены для всех репозиториев", Toast.LENGTH_SHORT).show();
                 scheduleBuildCheck(1000);
             } else {
                 Toast.makeText(this, "Разрешение на уведомления не выдано", Toast.LENGTH_SHORT).show();
@@ -506,6 +567,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void sendBuildFinishedNotification(String repoName, GitHubApi.WorkflowRun run) {
         boolean isSuccess = "success".equals(run.conclusion);
+        playShortBeep(isSuccess);
+
         String title = isSuccess
                 ? "APK готов: " + repoName
                 : "Ошибка сборки: " + repoName;
@@ -523,11 +586,13 @@ public class MainActivity extends AppCompatActivity {
         }
         PendingIntent pi = PendingIntent.getActivity(this, (int) (run.id % 100000), openIntent, flags);
 
+        Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, BUILD_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle(title)
                 .setContentText(msg)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setSound(soundUri)
                 .setAutoCancel(true)
                 .setContentIntent(pi);
 
@@ -581,8 +646,10 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        notifyOnBuildDone = prefs.isNotifyBuildDone();
+        updateNotifyButtonIcon();
         restoreScrollPosition();
-        if (api != null && currentRepo != null) {
+        if (api != null && (currentRepo != null || notifyOnBuildDone)) {
             scheduleBuildCheck(1500);
         }
     }
@@ -870,45 +937,54 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void checkBuildStatus() {
-        if (api == null || currentRepo == null) return;
-        final String targetRepo = currentRepo;
+        if (api == null) return;
+        final String targetRepo = currentRepo != null ? currentRepo : prefs.getLastRepo();
+        if (targetRepo == null || targetRepo.isEmpty()) return;
+
         api.getWorkflowRuns(targetRepo, new GitHubApi.Callback<List<GitHubApi.WorkflowRun>>() {
             @Override
             public void onSuccess(List<GitHubApi.WorkflowRun> runs) {
-                if (!targetRepo.equals(currentRepo)) return;
                 if (runs.isEmpty()) {
-                    pbBuild.setVisibility(View.GONE);
-                    tvBuildStatus.setText("Actions");
+                    if (targetRepo.equals(currentRepo)) {
+                        pbBuild.setVisibility(View.GONE);
+                        tvBuildStatus.setText("Actions");
+                    }
                     return;
                 }
                 GitHubApi.WorkflowRun latest = runs.get(0);
                 if (!"completed".equals(latest.status)) {
                     watchedRunId = latest.id;
-                    pbBuild.setVisibility(View.VISIBLE);
-                    tvBuildStatus.setText("Build");
+                    if (targetRepo.equals(currentRepo)) {
+                        pbBuild.setVisibility(View.VISIBLE);
+                        tvBuildStatus.setText("Build");
+                    }
                     scheduleBuildCheck(5000);
                 } else {
-                    if (notifyOnBuildDone && (watchedRunId == latest.id || watchedRunId == -1L)) {
+                    if (notifyOnBuildDone && latest.id != lastNotifiedRunId && (watchedRunId == latest.id || watchedRunId == -1L)) {
+                        lastNotifiedRunId = latest.id;
                         sendBuildFinishedNotification(targetRepo, latest);
-                        notifyOnBuildDone = false;
-                        watchedRunId = -1L;
-                        prefs.saveNotifyBuildDone(false);
-                        updateNotifyButtonIcon();
                     }
-                    pbBuild.setVisibility(View.GONE);
-                    if ("success".equals(latest.conclusion)) {
-                        tvBuildStatus.setText("✅ APK");
-                    } else {
-                        tvBuildStatus.setText("❌ Ошибка");
+                    if (targetRepo.equals(currentRepo)) {
+                        pbBuild.setVisibility(View.GONE);
+                        if ("success".equals(latest.conclusion)) {
+                            tvBuildStatus.setText("✅ APK");
+                        } else {
+                            tvBuildStatus.setText("❌ Ошибка");
+                        }
+                    }
+                    if (notifyOnBuildDone) {
+                        scheduleBuildCheck(10000);
                     }
                 }
             }
 
             @Override
             public void onError(String error) {
-                pbBuild.setVisibility(View.GONE);
+                if (targetRepo.equals(currentRepo)) {
+                    pbBuild.setVisibility(View.GONE);
+                }
                 if (notifyOnBuildDone) {
-                    scheduleBuildCheck(5000);
+                    scheduleBuildCheck(6000);
                 }
             }
         });
@@ -1682,7 +1758,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void loadRepos() {
-        buildHandler.removeCallbacks(buildPollRunnable);
+        if (!notifyOnBuildDone) {
+            buildHandler.removeCallbacks(buildPollRunnable);
+        }
         exitSelectionMode();
         currentRepo = null;
         currentPath = "";
@@ -1825,7 +1903,7 @@ public class MainActivity extends AppCompatActivity {
         }
         etSearchRepo.setVisibility(inRepo ? View.GONE : View.VISIBLE);
         btnMenu.setVisibility(inRepo ? View.VISIBLE : View.GONE);
-        if (btnNotify != null) btnNotify.setVisibility(inRepo ? View.VISIBLE : View.GONE);
+        if (btnNotify != null) btnNotify.setVisibility(View.VISIBLE);
         if (btnDownloadZip != null) btnDownloadZip.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         layoutBuildStatus.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         btnBack.setVisibility(inRepo ? View.VISIBLE : View.GONE);
