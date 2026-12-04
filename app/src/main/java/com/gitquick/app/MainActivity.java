@@ -11,6 +11,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -26,9 +28,9 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcelable;
-import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -37,9 +39,13 @@ import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -69,7 +75,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -81,8 +87,9 @@ import java.util.zip.ZipInputStream;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final String BUILD_CHANNEL_ID = "gitquick_build_channel_v3";
+    private static final String BUILD_CHANNEL_ID = "gitquick_build_channel_v4";
     private static final int REQ_POST_NOTIFICATIONS = 1042;
+    private static final int REQ_STORAGE_LEGACY = 1043;
 
     private PrefsManager prefs;
     private GitHubApi api;
@@ -134,13 +141,6 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
 
-    private final ActivityResultLauncher<Uri> folderTreePicker =
-            registerForActivityResult(new ActivityResultContracts.OpenDocumentTree(), treeUri -> {
-                if (treeUri != null && currentRepo != null) {
-                    showMultiFolderSelectionDialog(treeUri);
-                }
-            });
-
     static class RowData {
         String badge, title, subtitle, type, path, sha;
         int badgeColor;
@@ -167,17 +167,12 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    static class PickableFolder {
-        String docId;
-        String displayName;
-        String uploadPrefix;
-        boolean isCurrentRoot;
-
-        PickableFolder(String docId, String displayName, String uploadPrefix, boolean isCurrentRoot) {
-            this.docId = docId;
-            this.displayName = displayName;
-            this.uploadPrefix = uploadPrefix;
-            this.isCurrentRoot = isCurrentRoot;
+    static class StyledMenuItem {
+        String title;
+        String iconName;
+        StyledMenuItem(String title, String iconName) {
+            this.title = title;
+            this.iconName = iconName;
         }
     }
 
@@ -326,6 +321,46 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void showStyledMenuDialog(String title, List<StyledMenuItem> items, java.util.function.IntConsumer onSelect) {
+        float d = getResources().getDisplayMetrics().density;
+        BaseAdapter menuAdapter = new BaseAdapter() {
+            @Override public int getCount() { return items.size(); }
+            @Override public Object getItem(int position) { return items.get(position); }
+            @Override public long getItemId(int position) { return position; }
+
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                LinearLayout row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding((int) (20 * d), (int) (13 * d), (int) (20 * d), (int) (13 * d));
+
+                ImageView iv = new ImageView(MainActivity.this);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams((int) (22 * d), (int) (22 * d));
+                ilp.setMarginEnd((int) (14 * d));
+                iv.setLayoutParams(ilp);
+                int resId = getResources().getIdentifier(items.get(position).iconName, "drawable", getPackageName());
+                if (resId != 0) {
+                    iv.setImageResource(resId);
+                }
+
+                TextView tv = new TextView(MainActivity.this);
+                tv.setText(items.get(position).title);
+                tv.setTextSize(15f);
+                tv.setTextColor(getColor(R.color.text_primary));
+
+                row.addView(iv);
+                row.addView(tv);
+                return row;
+            }
+        };
+
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setAdapter(menuAdapter, (dialog, which) -> onSelect.accept(which))
+                .show();
+    }
+
     private void applyToolbarButtonIcons() {
         applyDrawableIfExists(btnTheme, "ic_btn_theme");
         applyDrawableIfExists(btnDownloadZip, "ic_btn_zip");
@@ -357,6 +392,312 @@ public class MainActivity extends AppCompatActivity {
                 tvBuildStatus.setCompoundDrawables(d, null, null, null);
                 tvBuildStatus.setCompoundDrawablePadding((int) (4 * getResources().getDisplayMetrics().density));
             }
+        }
+    }
+
+    // --- Встроенный проводник с выбором нескольких папок долгим тапом ---
+    private void openMultiFolderBrowser() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (!Environment.isExternalStorageManager()) {
+                new AlertDialog.Builder(this)
+                        .setTitle("Доступ к папкам устройства")
+                        .setMessage("Чтобы выбирать сразу несколько папок с устройства, разреши доступ к файлам для GitQuick.")
+                        .setPositiveButton("Открыть настройки", (d, w) -> {
+                            try {
+                                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                                intent.setData(Uri.parse("package:" + getPackageName()));
+                                startActivity(intent);
+                            } catch (Exception e) {
+                                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                            }
+                        })
+                        .setNegativeButton("Отмена", null)
+                        .show();
+                return;
+            }
+        } else {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
+                    != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this,
+                        new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE_LEGACY);
+                return;
+            }
+        }
+
+        File startDir = Environment.getExternalStorageDirectory();
+        showLocalFolderPickerDialog(startDir);
+    }
+
+    private void showLocalFolderPickerDialog(File initialDir) {
+        final File rootStorage = Environment.getExternalStorageDirectory();
+        final File[] currentDirHolder = new File[]{initialDir != null && initialDir.exists() ? initialDir : rootStorage};
+        final List<File> entries = new ArrayList<>();
+        final Set<String> selectedPathsSet = new LinkedHashSet<>();
+        final boolean[] multiSelectActive = new boolean[]{false};
+
+        float d = getResources().getDisplayMetrics().density;
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding((int) (14 * d), (int) (10 * d), (int) (14 * d), (int) (6 * d));
+
+        LinearLayout topNav = new LinearLayout(this);
+        topNav.setOrientation(LinearLayout.HORIZONTAL);
+        topNav.setGravity(Gravity.CENTER_VERTICAL);
+        topNav.setPadding(0, 0, 0, (int) (8 * d));
+
+        Button btnUp = new Button(this);
+        btnUp.setText("↑ Вверх");
+        btnUp.setTextSize(12f);
+
+        TextView tvDirPath = new TextView(this);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        plp.setMarginStart((int) (8 * d));
+        tvDirPath.setLayoutParams(plp);
+        tvDirPath.setTextSize(12f);
+        tvDirPath.setSingleLine(true);
+        tvDirPath.setEllipsize(TextUtils.TruncateAt.START);
+        tvDirPath.setTextColor(getColor(R.color.text_secondary));
+
+        topNav.addView(btnUp);
+        topNav.addView(tvDirPath);
+
+        TextView tvHint = new TextView(this);
+        tvHint.setText("Нажми — открыть папку • Зажми — выбрать несколько папок");
+        tvHint.setTextSize(11f);
+        tvHint.setPadding(0, 0, 0, (int) (6 * d));
+        tvHint.setTextColor(getColor(R.color.text_secondary));
+
+        ListView listView = new ListView(this);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (int) (340 * d));
+        listView.setLayoutParams(llp);
+
+        container.addView(topNav);
+        container.addView(tvHint);
+        container.addView(listView);
+
+        final AlertDialog[] dialogHolder = new AlertDialog[1];
+
+        BaseAdapter dirAdapter = new BaseAdapter() {
+            @Override public int getCount() { return entries.size(); }
+            @Override public Object getItem(int position) { return entries.get(position); }
+            @Override public long getItemId(int position) { return position; }
+
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                File f = entries.get(position);
+                String abs = f.getAbsolutePath();
+                boolean checked = selectedPathsSet.contains(abs);
+
+                LinearLayout row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding((int) (8 * d), (int) (9 * d), (int) (8 * d), (int) (9 * d));
+                if (checked) {
+                    row.setBackgroundColor(getColor(R.color.pill_build_bg));
+                }
+
+                CheckBox cb = new CheckBox(MainActivity.this);
+                cb.setChecked(checked);
+                cb.setVisibility(multiSelectActive[0] ? View.VISIBLE : View.GONE);
+                cb.setClickable(false);
+                cb.setFocusable(false);
+
+                ImageView iv = new ImageView(MainActivity.this);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams((int) (20 * d), (int) (20 * d));
+                ilp.setMarginStart(multiSelectActive[0] ? (int) (6 * d) : 0);
+                ilp.setMarginEnd((int) (10 * d));
+                iv.setLayoutParams(ilp);
+                int iconRes = getResources().getIdentifier(
+                        f.isDirectory() ? "ic_menu_folder_new" : "ic_menu_file_new",
+                        "drawable", getPackageName());
+                if (iconRes != 0) iv.setImageResource(iconRes);
+
+                TextView tv = new TextView(MainActivity.this);
+                tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                tv.setText(f.getName());
+                tv.setTextSize(14f);
+                tv.setSingleLine(true);
+                tv.setEllipsize(TextUtils.TruncateAt.END);
+                tv.setTextColor(getColor(R.color.text_primary));
+
+                row.addView(cb);
+                row.addView(iv);
+                row.addView(tv);
+                return row;
+            }
+        };
+        listView.setAdapter(dirAdapter);
+
+        Runnable refreshDir = () -> {
+            File dir = currentDirHolder[0];
+            String rel = dir.getAbsolutePath().replace(rootStorage.getAbsolutePath(), "");
+            tvDirPath.setText(rel.isEmpty() ? "/Память устройства" : rel);
+            btnUp.setEnabled(!dir.equals(rootStorage) && dir.getParentFile() != null);
+
+            entries.clear();
+            File[] raw = dir.listFiles();
+            if (raw != null) {
+                Arrays.sort(raw, (a, b) -> {
+                    if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
+                    return a.getName().compareToIgnoreCase(b.getName());
+                });
+                for (File item : raw) {
+                    if (!item.getName().startsWith(".") && !"Android".equals(item.getName())) {
+                        entries.add(item);
+                    }
+                }
+            }
+            dirAdapter.notifyDataSetChanged();
+            if (dialogHolder[0] != null) {
+                Button posBtn = dialogHolder[0].getButton(AlertDialog.BUTTON_POSITIVE);
+                if (posBtn != null) {
+                    posBtn.setText(selectedPathsSet.isEmpty()
+                            ? "Загрузить текущую"
+                            : "Загрузить (" + selectedPathsSet.size() + ")");
+                }
+            }
+        };
+
+        btnUp.setOnClickListener(v -> {
+            File parent = currentDirHolder[0].getParentFile();
+            if (parent != null && parent.getAbsolutePath().startsWith(rootStorage.getAbsolutePath())) {
+                selectedPathsSet.clear();
+                multiSelectActive[0] = false;
+                currentDirHolder[0] = parent;
+                refreshDir.run();
+            }
+        });
+
+        listView.setOnItemClickListener((parent, view, position, id) -> {
+            File clicked = entries.get(position);
+            if (multiSelectActive[0]) {
+                String abs = clicked.getAbsolutePath();
+                if (selectedPathsSet.contains(abs)) {
+                    selectedPathsSet.remove(abs);
+                    if (selectedPathsSet.isEmpty()) multiSelectActive[0] = false;
+                } else {
+                    selectedPathsSet.add(abs);
+                }
+                dirAdapter.notifyDataSetChanged();
+                if (dialogHolder[0] != null) {
+                    Button posBtn = dialogHolder[0].getButton(AlertDialog.BUTTON_POSITIVE);
+                    if (posBtn != null) {
+                        posBtn.setText(selectedPathsSet.isEmpty()
+                                ? "Загрузить текущую"
+                                : "Загрузить (" + selectedPathsSet.size() + ")");
+                    }
+                }
+            } else if (clicked.isDirectory()) {
+                currentDirHolder[0] = clicked;
+                refreshDir.run();
+            } else {
+                multiSelectActive[0] = true;
+                selectedPathsSet.add(clicked.getAbsolutePath());
+                dirAdapter.notifyDataSetChanged();
+                if (dialogHolder[0] != null) {
+                    Button posBtn = dialogHolder[0].getButton(AlertDialog.BUTTON_POSITIVE);
+                    if (posBtn != null) posBtn.setText("Загрузить (1)");
+                }
+            }
+        });
+
+        listView.setOnItemLongClickListener((parent, view, position, id) -> {
+            hapticLight(view);
+            File longClicked = entries.get(position);
+            String abs = longClicked.getAbsolutePath();
+            multiSelectActive[0] = true;
+            if (selectedPathsSet.contains(abs)) {
+                selectedPathsSet.remove(abs);
+                if (selectedPathsSet.isEmpty()) multiSelectActive[0] = false;
+            } else {
+                selectedPathsSet.add(abs);
+            }
+            dirAdapter.notifyDataSetChanged();
+            if (dialogHolder[0] != null) {
+                Button posBtn = dialogHolder[0].getButton(AlertDialog.BUTTON_POSITIVE);
+                if (posBtn != null) {
+                    posBtn.setText(selectedPathsSet.isEmpty()
+                            ? "Загрузить текущую"
+                            : "Загрузить (" + selectedPathsSet.size() + ")");
+                }
+            }
+            return true;
+        });
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Выбор папок для загрузки")
+                .setView(container)
+                .setPositiveButton("Загрузить текущую", (d1, w) -> {
+                    List<File> targets = new ArrayList<>();
+                    if (selectedPathsSet.isEmpty()) {
+                        targets.add(currentDirHolder[0]);
+                    } else {
+                        for (String p : selectedPathsSet) {
+                            targets.add(new File(p));
+                        }
+                    }
+                    importLocalFilesAndFolders(targets);
+                })
+                .setNegativeButton("Отмена", null)
+                .create();
+
+        dialogHolder[0] = dialog;
+        refreshDir.run();
+        dialog.show();
+    }
+
+    private void importLocalFilesAndFolders(List<File> targets) {
+        setLoading(true);
+        tvHeader.setText("Подготовка файлов...");
+
+        new Thread(() -> {
+            List<ZipFileItem> collected = new ArrayList<>();
+            for (File target : targets) {
+                collectLocalRecursive(target, target.getName(), collected);
+            }
+
+            runOnUiThread(() -> {
+                setLoading(false);
+                updateUiState();
+                if (collected.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "В выбранных папках нет файлов", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                uploadZipItemsSequentially(collected, 0, false);
+            });
+        }).start();
+    }
+
+    private void collectLocalRecursive(File file, String relPath, List<ZipFileItem> out) {
+        if (file == null || !file.exists()) return;
+        String name = file.getName();
+        if ("__MACOSX".equals(name) || ".DS_Store".equals(name) || ".git".equals(name)) return;
+
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    collectLocalRecursive(child, relPath + "/" + child.getName(), out);
+                }
+            }
+        } else {
+            byte[] bytes = readLocalFileBytes(file);
+            if (bytes != null) {
+                out.add(new ZipFileItem(relPath, bytes));
+            }
+        }
+    }
+
+    private byte[] readLocalFileBytes(File f) {
+        try (FileInputStream in = new FileInputStream(f);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int len;
+            while ((len = in.read(buf)) != -1) out.write(buf, 0, len);
+            return out.toByteArray();
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -428,177 +769,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // --- Выбор одной или нескольких папок для загрузки с сохранением структуры ---
-    private void showMultiFolderSelectionDialog(Uri treeUri) {
-        setLoading(true);
-        tvHeader.setText("Чтение папок...");
-
-        new Thread(() -> {
-            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
-            Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId);
-            String rootName = queryDocumentName(rootDocUri);
-            if (rootName == null || rootName.isEmpty()) rootName = "Папка";
-
-            List<PickableFolder> candidates = new ArrayList<>();
-            candidates.add(new PickableFolder(
-                    rootDocId,
-                    "📁 " + rootName + " (вся выбранная папка)",
-                    rootName,
-                    true
-            ));
-
-            Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId);
-            String[] projection = {
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE
-            };
-
-            List<PickableFolder> subFolders = new ArrayList<>();
-            try (Cursor c = getContentResolver().query(childrenUri, projection, null, null, null)) {
-                if (c != null) {
-                    int idCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
-                    int nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
-                    int mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
-
-                    while (c.moveToNext()) {
-                        if (idCol < 0 || nameCol < 0) continue;
-                        String docId = c.getString(idCol);
-                        String name = c.getString(nameCol);
-                        String mime = mimeCol >= 0 ? c.getString(mimeCol) : "";
-                        if (name == null || name.isEmpty() || "__MACOSX".equals(name) || name.startsWith(".")) {
-                            continue;
-                        }
-                        if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                            subFolders.add(new PickableFolder(docId, "   📂 " + name, name, false));
-                        }
-                    }
-                }
-            } catch (Exception ignored) {}
-
-            Collections.sort(subFolders, (a, b) -> a.uploadPrefix.compareToIgnoreCase(b.uploadPrefix));
-            candidates.addAll(subFolders);
-
-            runOnUiThread(() -> {
-                setLoading(false);
-                updateUiState();
-
-                if (subFolders.isEmpty()) {
-                    // Внутри нет подпапок — сразу загружаем выбранную папку целиком
-                    importSelectedFolders(treeUri, Collections.singletonList(candidates.get(0)));
-                    return;
-                }
-
-                String[] labels = new String[candidates.size()];
-                boolean[] checked = new boolean[candidates.size()];
-                for (int i = 0; i < candidates.size(); i++) {
-                    labels[i] = candidates.get(i).displayName;
-                    checked[i] = false;
-                }
-
-                AlertDialog dialog = new AlertDialog.Builder(MainActivity.this)
-                        .setTitle("Отметь папки для загрузки")
-                        .setMultiChoiceItems(labels, checked, (d, which, isChecked) -> {
-                            checked[which] = isChecked;
-                            if (which == 0 && isChecked) {
-                                // Если выбрана вся корневая папка — снимаем дубли с подпапок
-                                for (int k = 1; k < checked.length; k++) {
-                                    checked[k] = false;
-                                    ((AlertDialog) d).getListView().setItemChecked(k, false);
-                                }
-                            } else if (which > 0 && isChecked && checked[0]) {
-                                checked[0] = false;
-                                ((AlertDialog) d).getListView().setItemChecked(0, false);
-                            }
-                        })
-                        .setPositiveButton("Загрузить выбранные", (d, w) -> {
-                            List<PickableFolder> selected = new ArrayList<>();
-                            for (int i = 0; i < candidates.size(); i++) {
-                                if (checked[i]) selected.add(candidates.get(i));
-                            }
-                            if (selected.isEmpty()) {
-                                Toast.makeText(MainActivity.this, "Ни одна папка не отмечена", Toast.LENGTH_SHORT).show();
-                                return;
-                            }
-                            importSelectedFolders(treeUri, selected);
-                        })
-                        .setNegativeButton("Отмена", null)
-                        .create();
-                dialog.show();
-            });
-        }).start();
-    }
-
-    private void importSelectedFolders(Uri treeUri, List<PickableFolder> selectedFolders) {
-        setLoading(true);
-        tvHeader.setText("Подготовка файлов...");
-
-        new Thread(() -> {
-            List<ZipFileItem> collected = new ArrayList<>();
-            for (PickableFolder pf : selectedFolders) {
-                collectFolderFilesRecursive(treeUri, pf.docId, pf.uploadPrefix, collected);
-            }
-
-            runOnUiThread(() -> {
-                setLoading(false);
-                updateUiState();
-                if (collected.isEmpty()) {
-                    Toast.makeText(MainActivity.this, "В отмеченных папках нет файлов", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                uploadZipItemsSequentially(collected, 0, false);
-            });
-        }).start();
-    }
-
-    private void collectFolderFilesRecursive(Uri treeUri, String parentDocId, String relPrefix, List<ZipFileItem> out) {
-        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
-        String[] projection = {
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE
-        };
-
-        try (Cursor c = getContentResolver().query(childrenUri, projection, null, null, null)) {
-            if (c == null) return;
-            int idCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
-            int nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
-            int mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
-
-            while (c.moveToNext()) {
-                if (idCol < 0 || nameCol < 0) continue;
-                String docId = c.getString(idCol);
-                String name = c.getString(nameCol);
-                String mime = mimeCol >= 0 ? c.getString(mimeCol) : "";
-                if (name == null || name.isEmpty() || "__MACOSX".equals(name) || ".DS_Store".equals(name)) {
-                    continue;
-                }
-
-                String nextRel = relPrefix.isEmpty() ? name : (relPrefix + "/" + name);
-                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                    collectFolderFilesRecursive(treeUri, docId, nextRel, out);
-                } else {
-                    Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
-                    byte[] bytes = readUriBytes(docUri);
-                    if (bytes != null) {
-                        out.add(new ZipFileItem(nextRel, bytes));
-                    }
-                }
-            }
-        } catch (Exception ignored) {}
-    }
-
-    private String queryDocumentName(Uri docUri) {
-        try (Cursor c = getContentResolver().query(docUri,
-                new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
-            if (c != null && c.moveToFirst()) {
-                int idx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
-                if (idx >= 0) return c.getString(idx);
-            }
-        } catch (Exception ignored) {}
-        return "";
-    }
-
     private Uri getPleasantSoundUri() {
         int rawId = getResources().getIdentifier("build_done", "raw", getPackageName());
         if (rawId != 0) {
@@ -614,7 +784,7 @@ public class MainActivity extends AppCompatActivity {
                     "Статус сборок GitQuick",
                     NotificationManager.IMPORTANCE_DEFAULT
             );
-            channel.setDescription("Уведомление и мягкий звуковой сигнал о готовности APK");
+            channel.setDescription("Уведомление и мягкий однотонный сигнал о готовности APK");
             Uri soundUri = getPleasantSoundUri();
             if (soundUri != null) {
                 AudioAttributes attrs = new AudioAttributes.Builder()
@@ -703,6 +873,10 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 Toast.makeText(this, "Разрешение на уведомления не выдано", Toast.LENGTH_SHORT).show();
             }
+        } else if (requestCode == REQ_STORAGE_LEGACY) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                showLocalFolderPickerDialog(Environment.getExternalStorageDirectory());
+            }
         }
     }
 
@@ -727,9 +901,16 @@ public class MainActivity extends AppCompatActivity {
         }
         PendingIntent pi = PendingIntent.getActivity(this, (int) (run.id % 100000), openIntent, flags);
 
+        int smallIconRes = getResources().getIdentifier("ic_stat_notify", "drawable", getPackageName());
+        if (smallIconRes == 0) {
+            smallIconRes = android.R.drawable.ic_dialog_info;
+        }
+        Bitmap largeIcon = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+
         Uri soundUri = getPleasantSoundUri();
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, BUILD_CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(smallIconRes)
+                .setLargeIcon(largeIcon)
                 .setContentTitle(title)
                 .setContentText(msg)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -1132,25 +1313,27 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showFileActionsDialog(RowData item) {
-        String[] options = {"☑️ Выбрать несколько", "✏️ Изменить", "📝 Переименовать", "🗑️ Удалить"};
-        new AlertDialog.Builder(this)
-                .setTitle(item.title)
-                .setItems(options, (d, which) -> {
-                    if (which == 0) {
-                        enterSelectionMode(item);
-                    } else if (which == 1) {
-                        saveScrollPosition();
-                        Intent i = new Intent(MainActivity.this, EditorActivity.class);
-                        i.putExtra("repo", currentRepo);
-                        i.putExtra("path", item.path);
-                        startActivity(i);
-                    } else if (which == 2) {
-                        showRenameFileDialog(item);
-                    } else if (which == 3) {
-                        confirmDeleteFile(item);
-                    }
-                })
-                .show();
+        List<StyledMenuItem> options = Arrays.asList(
+                new StyledMenuItem("Выбрать несколько", "ic_menu_select"),
+                new StyledMenuItem("Изменить", "ic_menu_edit"),
+                new StyledMenuItem("Переименовать", "ic_menu_rename"),
+                new StyledMenuItem("Удалить", "ic_menu_delete")
+        );
+        showStyledMenuDialog(item.title, options, which -> {
+            if (which == 0) {
+                enterSelectionMode(item);
+            } else if (which == 1) {
+                saveScrollPosition();
+                Intent i = new Intent(MainActivity.this, EditorActivity.class);
+                i.putExtra("repo", currentRepo);
+                i.putExtra("path", item.path);
+                startActivity(i);
+            } else if (which == 2) {
+                showRenameFileDialog(item);
+            } else if (which == 3) {
+                confirmDeleteFile(item);
+            }
+        });
     }
 
     private void showRenameFileDialog(RowData item) {
@@ -1223,23 +1406,23 @@ public class MainActivity extends AppCompatActivity {
         int idx = folderPath.lastIndexOf('/');
         String folderName = idx >= 0 ? folderPath.substring(idx + 1) : folderPath;
 
-        String[] options = item != null
-                ? new String[]{"☑️ Выбрать несколько", "📝 Переименовать папку", "🗑️ Удалить папку"}
-                : new String[]{"📝 Переименовать папку", "🗑️ Удалить папку"};
+        List<StyledMenuItem> options = new ArrayList<>();
+        if (item != null) {
+            options.add(new StyledMenuItem("Выбрать несколько", "ic_menu_select"));
+        }
+        options.add(new StyledMenuItem("Переименовать папку", "ic_menu_rename"));
+        options.add(new StyledMenuItem("Удалить папку", "ic_menu_delete"));
 
-        new AlertDialog.Builder(this)
-                .setTitle("Папка: " + folderName)
-                .setItems(options, (d, which) -> {
-                    int actionIdx = item != null ? which - 1 : which;
-                    if (actionIdx == -1) {
-                        enterSelectionMode(item);
-                    } else if (actionIdx == 0) {
-                        showRenameFolderDialog(folderPath, folderName);
-                    } else if (actionIdx == 1) {
-                        confirmDeleteFolder(folderPath, folderName);
-                    }
-                })
-                .show();
+        showStyledMenuDialog("Папка: " + folderName, options, which -> {
+            int actionIdx = item != null ? which - 1 : which;
+            if (actionIdx == -1) {
+                enterSelectionMode(item);
+            } else if (actionIdx == 0) {
+                showRenameFolderDialog(folderPath, folderName);
+            } else if (actionIdx == 1) {
+                confirmDeleteFolder(folderPath, folderName);
+            }
+        });
     }
 
     private void showRenameFolderDialog(String oldFolderPath, String oldName) {
@@ -1388,33 +1571,29 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showZipOptionsDialog(Uri zipUri, String zipName, boolean fromShare) {
-        String[] options = {
-                "📂 Распаковать все файлы сюда",
-                "☑️ Выбрать нужные файлы из архива",
-                "📦 Загрузить как есть (" + zipName + ")"
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("Архив: " + zipName)
-                .setItems(options, (d, which) -> {
-                    if (which == 2) {
-                        List<Uri> one = new ArrayList<>();
-                        one.add(zipUri);
-                        uploadUriListSequentially(one, 0, fromShare);
-                    } else {
-                        List<ZipFileItem> items = readZipEntries(zipUri);
-                        if (items.isEmpty()) {
-                            Toast.makeText(this, "Архив пуст или повреждён", Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        if (which == 0) {
-                            uploadZipItemsSequentially(items, 0, fromShare);
-                        } else {
-                            showZipFileSelectorDialog(items, fromShare);
-                        }
-                    }
-                })
-                .setNegativeButton("Отмена", null)
-                .show();
+        List<StyledMenuItem> options = Arrays.asList(
+                new StyledMenuItem("Распаковать все файлы сюда", "ic_menu_folder_upload"),
+                new StyledMenuItem("Выбрать нужные файлы из архива", "ic_menu_select"),
+                new StyledMenuItem("Загрузить как есть (" + zipName + ")", "ic_menu_file_new")
+        );
+        showStyledMenuDialog("Архив: " + zipName, options, which -> {
+            if (which == 2) {
+                List<Uri> one = new ArrayList<>();
+                one.add(zipUri);
+                uploadUriListSequentially(one, 0, fromShare);
+            } else {
+                List<ZipFileItem> items = readZipEntries(zipUri);
+                if (items.isEmpty()) {
+                    Toast.makeText(this, "Архив пуст или повреждён", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (which == 0) {
+                    uploadZipItemsSequentially(items, 0, fromShare);
+                } else {
+                    showZipFileSelectorDialog(items, fromShare);
+                }
+            }
+        });
     }
 
     private void showZipFileSelectorDialog(List<ZipFileItem> allItems, boolean fromShare) {
@@ -1502,21 +1681,18 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showCreateMenuDialog() {
-        String[] options = {
-                "📁 Загрузить папку(и)",
-                "📋 Файл из буфера обмена",
-                "📄 Новый пустой файл",
-                "📁 Новая папка"
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("Создать в " + (currentPath.isEmpty() ? "корне" : currentPath))
-                .setItems(options, (d, which) -> {
-                    if (which == 0) folderTreePicker.launch(null);
-                    else if (which == 1) showNewFileFromClipboardDialog();
-                    else if (which == 2) showCreateEmptyFileDialog();
-                    else if (which == 3) showCreateFolderDialog();
-                })
-                .show();
+        List<StyledMenuItem> options = Arrays.asList(
+                new StyledMenuItem("Загрузить папку(и)", "ic_menu_folder_upload"),
+                new StyledMenuItem("Файл из буфера обмена", "ic_menu_clipboard"),
+                new StyledMenuItem("Новый пустой файл", "ic_menu_file_new"),
+                new StyledMenuItem("Новая папка", "ic_menu_folder_new")
+        );
+        showStyledMenuDialog("Создать в " + (currentPath.isEmpty() ? "корне" : currentPath), options, which -> {
+            if (which == 0) openMultiFolderBrowser();
+            else if (which == 1) showNewFileFromClipboardDialog();
+            else if (which == 2) showCreateEmptyFileDialog();
+            else if (which == 3) showCreateFolderDialog();
+        });
     }
 
     private void showCreateEmptyFileDialog() {
@@ -2147,21 +2323,21 @@ public class MainActivity extends AppCompatActivity {
                 hapticLight(v);
                 if ("repo".equals(item.type)) {
                     String pinAction = item.pinned ? "Открепить репозиторий" : "Закрепить наверху";
-                    String[] repoOptions = {pinAction, "Скачать ZIP"};
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setTitle(item.title)
-                            .setItems(repoOptions, (d, which) -> {
-                                if (which == 0) {
-                                    boolean nowPinned = prefs.togglePinRepo(item.path);
-                                    Toast.makeText(MainActivity.this,
-                                            nowPinned ? "Закреплено наверху" : "Откреплено",
-                                            Toast.LENGTH_SHORT).show();
-                                    renderRepoList(etSearchRepo.getText().toString());
-                                } else if (which == 1) {
-                                    downloadRepoZipByName(item.path);
-                                }
-                            })
-                            .show();
+                    List<StyledMenuItem> repoOptions = Arrays.asList(
+                            new StyledMenuItem(pinAction, "ic_menu_select"),
+                            new StyledMenuItem("Скачать ZIP", "ic_menu_folder_upload")
+                    );
+                    showStyledMenuDialog(item.title, repoOptions, which -> {
+                        if (which == 0) {
+                            boolean nowPinned = prefs.togglePinRepo(item.path);
+                            Toast.makeText(MainActivity.this,
+                                    nowPinned ? "Закреплено наверху" : "Откреплено",
+                                    Toast.LENGTH_SHORT).show();
+                            renderRepoList(etSearchRepo.getText().toString());
+                        } else if (which == 1) {
+                            downloadRepoZipByName(item.path);
+                        }
+                    });
                 } else if (selectionMode) {
                     toggleSelectItem(item);
                 } else if ("dir".equals(item.type)) {
