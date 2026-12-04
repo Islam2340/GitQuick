@@ -87,7 +87,7 @@ import java.util.zip.ZipInputStream;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final String BUILD_CHANNEL_ID = "gitquick_build_channel_v4";
+    private static final String BUILD_CHANNEL_ID = "gitquick_build_channel_v5";
     private static final int REQ_POST_NOTIFICATIONS = 1042;
     private static final int REQ_STORAGE_LEGACY = 1043;
 
@@ -395,7 +395,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // --- Встроенный проводник с выбором нескольких папок долгим тапом ---
     private void openMultiFolderBrowser() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!Environment.isExternalStorageManager()) {
@@ -903,7 +902,7 @@ public class MainActivity extends AppCompatActivity {
 
         int smallIconRes = getResources().getIdentifier("ic_stat_notify", "drawable", getPackageName());
         if (smallIconRes == 0) {
-            smallIconRes = android.R.drawable.ic_dialog_info;
+            smallIconRes = R.mipmap.ic_launcher;
         }
         Bitmap largeIcon = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
 
