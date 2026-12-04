@@ -363,7 +363,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void applyToolbarButtonIcons() {
         applyDrawableIfExists(btnTheme, "ic_btn_theme");
-        applyDrawableIfExists(btnDownloadZip, "ic_btn_zip");
+        int dlRes = getResources().getIdentifier("ic_btn_download", "drawable", getPackageName());
+        applyDrawableIfExists(btnDownloadZip, dlRes != 0 ? "ic_btn_download" : "ic_btn_zip");
         applyDrawableIfExists(btnSelfUpdate, "ic_btn_upload");
         applyDrawableIfExists(btnRefresh, "ic_btn_refresh");
         applyDrawableIfExists(btnToken, "ic_btn_token");
@@ -382,17 +383,61 @@ public class MainActivity extends AppCompatActivity {
 
     private void applyApkBadgeIcon(String label) {
         if (tvBuildStatus == null) return;
+        float d = getResources().getDisplayMetrics().density;
         tvBuildStatus.setText(label);
+        tvBuildStatus.setSingleLine(true);
+        tvBuildStatus.setMaxLines(1);
+        tvBuildStatus.setEllipsize(TextUtils.TruncateAt.END);
+        tvBuildStatus.setGravity(Gravity.CENTER_VERTICAL);
+        tvBuildStatus.setMinWidth((int) (68 * d));
+        tvBuildStatus.setPadding((int) (10 * d), (int) (5 * d), (int) (10 * d), (int) (5 * d));
+
         int resId = getResources().getIdentifier("ic_btn_apk", "drawable", getPackageName());
         if (resId != 0) {
-            Drawable d = ContextCompat.getDrawable(this, resId);
-            if (d != null) {
-                int sizePx = (int) (18 * getResources().getDisplayMetrics().density);
-                d.setBounds(0, 0, sizePx, sizePx);
-                tvBuildStatus.setCompoundDrawables(d, null, null, null);
-                tvBuildStatus.setCompoundDrawablePadding((int) (4 * getResources().getDisplayMetrics().density));
+            Drawable raw = ContextCompat.getDrawable(this, resId);
+            if (raw != null) {
+                Drawable icon = raw.mutate();
+                int sizePx = (int) (18 * d);
+                icon.setBounds(0, 0, sizePx, sizePx);
+                tvBuildStatus.setCompoundDrawablesRelative(icon, null, null, null);
+                tvBuildStatus.setCompoundDrawablePadding((int) (5 * d));
             }
         }
+    }
+
+    private void downloadSingleRepoFile(RowData item) {
+        if (api == null || currentRepo == null || item == null) return;
+        final String fileName = item.title;
+        setLoading(true);
+        Toast.makeText(this, "Скачивание " + fileName + "...", Toast.LENGTH_SHORT).show();
+
+        api.getFileContent(currentRepo, item.path, new GitHubApi.Callback<GitHubApi.FileData>() {
+            @Override
+            public void onSuccess(GitHubApi.FileData data) {
+                setLoading(false);
+                byte[] raw = data.text != null
+                        ? data.text.getBytes(StandardCharsets.UTF_8)
+                        : new byte[0];
+                File tmp = new File(getCacheDir(), "dl_" + System.currentTimeMillis() + "_" + fileName);
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(raw);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Ошибка записи файла", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                boolean saved = saveFileToDownloads(tmp, fileName);
+                hapticLight(recyclerView);
+                Toast.makeText(MainActivity.this,
+                        saved ? "Сохранено в Загрузки: " + fileName : "Не удалось сохранить в Загрузки",
+                        Toast.LENGTH_LONG).show();
+            }
+
+            @Override
+            public void onError(String error) {
+                setLoading(false);
+                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private void openMultiFolderBrowser() {
@@ -1312,9 +1357,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showFileActionsDialog(RowData item) {
+        int dlMenuRes = getResources().getIdentifier("ic_menu_download", "drawable", getPackageName());
+        String dlIcon = dlMenuRes != 0 ? "ic_menu_download" : "ic_menu_folder_upload";
         List<StyledMenuItem> options = Arrays.asList(
                 new StyledMenuItem("Выбрать несколько", "ic_menu_select"),
                 new StyledMenuItem("Изменить", "ic_menu_edit"),
+                new StyledMenuItem("Скачать", dlIcon),
                 new StyledMenuItem("Переименовать", "ic_menu_rename"),
                 new StyledMenuItem("Удалить", "ic_menu_delete")
         );
@@ -1328,8 +1376,10 @@ public class MainActivity extends AppCompatActivity {
                 i.putExtra("path", item.path);
                 startActivity(i);
             } else if (which == 2) {
-                showRenameFileDialog(item);
+                downloadSingleRepoFile(item);
             } else if (which == 3) {
+                showRenameFileDialog(item);
+            } else if (which == 4) {
                 confirmDeleteFile(item);
             }
         });
@@ -2322,9 +2372,11 @@ public class MainActivity extends AppCompatActivity {
                 hapticLight(v);
                 if ("repo".equals(item.type)) {
                     String pinAction = item.pinned ? "Открепить репозиторий" : "Закрепить наверху";
+                    int dlMenuRes = getResources().getIdentifier("ic_menu_download", "drawable", getPackageName());
+                    String dlIcon = dlMenuRes != 0 ? "ic_menu_download" : "ic_menu_folder_upload";
                     List<StyledMenuItem> repoOptions = Arrays.asList(
                             new StyledMenuItem(pinAction, "ic_menu_select"),
-                            new StyledMenuItem("Скачать ZIP", "ic_menu_folder_upload")
+                            new StyledMenuItem("Скачать ZIP", dlIcon)
                     );
                     showStyledMenuDialog(item.title, repoOptions, which -> {
                         if (which == 0) {
