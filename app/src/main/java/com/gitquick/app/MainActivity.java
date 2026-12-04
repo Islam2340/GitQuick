@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -12,11 +13,12 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioAttributes;
-import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.media.Ringtone;
 import android.media.RingtoneManager;
-import android.media.ToneGenerator;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -67,6 +69,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -78,7 +81,7 @@ import java.util.zip.ZipInputStream;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final String BUILD_CHANNEL_ID = "gitquick_build_channel_v2";
+    private static final String BUILD_CHANNEL_ID = "gitquick_build_channel_v3";
     private static final int REQ_POST_NOTIFICATIONS = 1042;
 
     private PrefsManager prefs;
@@ -134,7 +137,7 @@ public class MainActivity extends AppCompatActivity {
     private final ActivityResultLauncher<Uri> folderTreePicker =
             registerForActivityResult(new ActivityResultContracts.OpenDocumentTree(), treeUri -> {
                 if (treeUri != null && currentRepo != null) {
-                    importPickedFolderTree(treeUri);
+                    showMultiFolderSelectionDialog(treeUri);
                 }
             });
 
@@ -161,6 +164,20 @@ public class MainActivity extends AppCompatActivity {
         ZipFileItem(String relativePath, byte[] bytes) {
             this.relativePath = relativePath;
             this.bytes = bytes;
+        }
+    }
+
+    static class PickableFolder {
+        String docId;
+        String displayName;
+        String uploadPrefix;
+        boolean isCurrentRoot;
+
+        PickableFolder(String docId, String displayName, String uploadPrefix, boolean isCurrentRoot) {
+            this.docId = docId;
+            this.displayName = displayName;
+            this.uploadPrefix = uploadPrefix;
+            this.isCurrentRoot = isCurrentRoot;
         }
     }
 
@@ -200,7 +217,6 @@ public class MainActivity extends AppCompatActivity {
         recyclerTree = findViewById(R.id.recyclerTree);
 
         notifyOnBuildDone = prefs.isNotifyBuildDone();
-        updateNotifyButtonIcon();
         applyToolbarButtonIcons();
 
         listLayoutManager = new LinearLayoutManager(this);
@@ -316,6 +332,7 @@ public class MainActivity extends AppCompatActivity {
         applyDrawableIfExists(btnSelfUpdate, "ic_btn_upload");
         applyDrawableIfExists(btnRefresh, "ic_btn_refresh");
         applyDrawableIfExists(btnToken, "ic_btn_token");
+        applyApkBadgeIcon("Actions");
         updateNotifyButtonIcon();
     }
 
@@ -325,6 +342,21 @@ public class MainActivity extends AppCompatActivity {
         if (resId != 0) {
             btn.setText("");
             btn.setBackgroundResource(resId);
+        }
+    }
+
+    private void applyApkBadgeIcon(String label) {
+        if (tvBuildStatus == null) return;
+        tvBuildStatus.setText(label);
+        int resId = getResources().getIdentifier("ic_btn_apk", "drawable", getPackageName());
+        if (resId != 0) {
+            Drawable d = ContextCompat.getDrawable(this, resId);
+            if (d != null) {
+                int sizePx = (int) (18 * getResources().getDisplayMetrics().density);
+                d.setBounds(0, 0, sizePx, sizePx);
+                tvBuildStatus.setCompoundDrawables(d, null, null, null);
+                tvBuildStatus.setCompoundDrawablePadding((int) (4 * getResources().getDisplayMetrics().density));
+            }
         }
     }
 
@@ -396,22 +428,122 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void importPickedFolderTree(Uri treeUri) {
+    // --- Выбор одной или нескольких папок для загрузки с сохранением структуры ---
+    private void showMultiFolderSelectionDialog(Uri treeUri) {
         setLoading(true);
-        tvHeader.setText("Сканирование папки...");
+        tvHeader.setText("Чтение папок...");
+
+        new Thread(() -> {
+            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId);
+            String rootName = queryDocumentName(rootDocUri);
+            if (rootName == null || rootName.isEmpty()) rootName = "Папка";
+
+            List<PickableFolder> candidates = new ArrayList<>();
+            candidates.add(new PickableFolder(
+                    rootDocId,
+                    "📁 " + rootName + " (вся выбранная папка)",
+                    rootName,
+                    true
+            ));
+
+            Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId);
+            String[] projection = {
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
+            };
+
+            List<PickableFolder> subFolders = new ArrayList<>();
+            try (Cursor c = getContentResolver().query(childrenUri, projection, null, null, null)) {
+                if (c != null) {
+                    int idCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+                    int nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                    int mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
+
+                    while (c.moveToNext()) {
+                        if (idCol < 0 || nameCol < 0) continue;
+                        String docId = c.getString(idCol);
+                        String name = c.getString(nameCol);
+                        String mime = mimeCol >= 0 ? c.getString(mimeCol) : "";
+                        if (name == null || name.isEmpty() || "__MACOSX".equals(name) || name.startsWith(".")) {
+                            continue;
+                        }
+                        if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                            subFolders.add(new PickableFolder(docId, "   📂 " + name, name, false));
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            Collections.sort(subFolders, (a, b) -> a.uploadPrefix.compareToIgnoreCase(b.uploadPrefix));
+            candidates.addAll(subFolders);
+
+            runOnUiThread(() -> {
+                setLoading(false);
+                updateUiState();
+
+                if (subFolders.isEmpty()) {
+                    // Внутри нет подпапок — сразу загружаем выбранную папку целиком
+                    importSelectedFolders(treeUri, Collections.singletonList(candidates.get(0)));
+                    return;
+                }
+
+                String[] labels = new String[candidates.size()];
+                boolean[] checked = new boolean[candidates.size()];
+                for (int i = 0; i < candidates.size(); i++) {
+                    labels[i] = candidates.get(i).displayName;
+                    checked[i] = false;
+                }
+
+                AlertDialog dialog = new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Отметь папки для загрузки")
+                        .setMultiChoiceItems(labels, checked, (d, which, isChecked) -> {
+                            checked[which] = isChecked;
+                            if (which == 0 && isChecked) {
+                                // Если выбрана вся корневая папка — снимаем дубли с подпапок
+                                for (int k = 1; k < checked.length; k++) {
+                                    checked[k] = false;
+                                    ((AlertDialog) d).getListView().setItemChecked(k, false);
+                                }
+                            } else if (which > 0 && isChecked && checked[0]) {
+                                checked[0] = false;
+                                ((AlertDialog) d).getListView().setItemChecked(0, false);
+                            }
+                        })
+                        .setPositiveButton("Загрузить выбранные", (d, w) -> {
+                            List<PickableFolder> selected = new ArrayList<>();
+                            for (int i = 0; i < candidates.size(); i++) {
+                                if (checked[i]) selected.add(candidates.get(i));
+                            }
+                            if (selected.isEmpty()) {
+                                Toast.makeText(MainActivity.this, "Ни одна папка не отмечена", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            importSelectedFolders(treeUri, selected);
+                        })
+                        .setNegativeButton("Отмена", null)
+                        .create();
+                dialog.show();
+            });
+        }).start();
+    }
+
+    private void importSelectedFolders(Uri treeUri, List<PickableFolder> selectedFolders) {
+        setLoading(true);
+        tvHeader.setText("Подготовка файлов...");
 
         new Thread(() -> {
             List<ZipFileItem> collected = new ArrayList<>();
-            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
-            String rootName = queryDocumentName(treeUri, DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId));
-            String basePrefix = (rootName == null || rootName.isEmpty()) ? "" : rootName;
-            collectFolderFilesRecursive(treeUri, rootDocId, basePrefix, collected);
+            for (PickableFolder pf : selectedFolders) {
+                collectFolderFilesRecursive(treeUri, pf.docId, pf.uploadPrefix, collected);
+            }
 
             runOnUiThread(() -> {
                 setLoading(false);
                 updateUiState();
                 if (collected.isEmpty()) {
-                    Toast.makeText(MainActivity.this, "В выбранной папке нет файлов", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "В отмеченных папках нет файлов", Toast.LENGTH_SHORT).show();
                     return;
                 }
                 uploadZipItemsSequentially(collected, 0, false);
@@ -456,7 +588,7 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception ignored) {}
     }
 
-    private String queryDocumentName(Uri treeUri, Uri docUri) {
+    private String queryDocumentName(Uri docUri) {
         try (Cursor c = getContentResolver().query(docUri,
                 new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
             if (c != null && c.moveToFirst()) {
@@ -467,6 +599,14 @@ public class MainActivity extends AppCompatActivity {
         return "";
     }
 
+    private Uri getPleasantSoundUri() {
+        int rawId = getResources().getIdentifier("build_done", "raw", getPackageName());
+        if (rawId != 0) {
+            return Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + getPackageName() + "/" + rawId);
+        }
+        return RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+    }
+
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
@@ -474,8 +614,8 @@ public class MainActivity extends AppCompatActivity {
                     "Статус сборок GitQuick",
                     NotificationManager.IMPORTANCE_DEFAULT
             );
-            channel.setDescription("Уведомление и звуковой сигнал о готовности APK или ошибке сборки");
-            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            channel.setDescription("Уведомление и мягкий звуковой сигнал о готовности APK");
+            Uri soundUri = getPleasantSoundUri();
             if (soundUri != null) {
                 AudioAttributes attrs = new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_NOTIFICATION)
@@ -490,22 +630,23 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void playShortBeep(boolean success) {
-        new Thread(() -> {
-            ToneGenerator tg = null;
-            try {
-                tg = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85);
-                tg.startTone(success ? ToneGenerator.TONE_PROP_ACK : ToneGenerator.TONE_PROP_NACK, 180);
-                Thread.sleep(220);
-            } catch (Exception ignored) {
-            } finally {
-                if (tg != null) {
-                    try {
-                        tg.release();
-                    } catch (Exception ignored) {}
+    private void playPleasantChime() {
+        try {
+            int rawId = getResources().getIdentifier("build_done", "raw", getPackageName());
+            if (rawId != 0) {
+                MediaPlayer mp = MediaPlayer.create(this, rawId);
+                if (mp != null) {
+                    mp.setOnCompletionListener(MediaPlayer::release);
+                    mp.start();
+                    return;
                 }
             }
-        }).start();
+            Uri fallback = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            if (fallback != null) {
+                Ringtone r = RingtoneManager.getRingtone(getApplicationContext(), fallback);
+                if (r != null) r.play();
+            }
+        } catch (Exception ignored) {}
     }
 
     private void updateNotifyButtonIcon() {
@@ -536,7 +677,7 @@ public class MainActivity extends AppCompatActivity {
             notifyOnBuildDone = true;
             prefs.saveNotifyBuildDone(true);
             updateNotifyButtonIcon();
-            playShortBeep(true);
+            playPleasantChime();
             Toast.makeText(this, "Уведомления о сборках включены для всех репозиториев", Toast.LENGTH_SHORT).show();
             scheduleBuildCheck(1000);
         } else {
@@ -556,7 +697,7 @@ public class MainActivity extends AppCompatActivity {
                 notifyOnBuildDone = true;
                 prefs.saveNotifyBuildDone(true);
                 updateNotifyButtonIcon();
-                playShortBeep(true);
+                playPleasantChime();
                 Toast.makeText(this, "Уведомления о сборках включены для всех репозиториев", Toast.LENGTH_SHORT).show();
                 scheduleBuildCheck(1000);
             } else {
@@ -567,7 +708,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void sendBuildFinishedNotification(String repoName, GitHubApi.WorkflowRun run) {
         boolean isSuccess = "success".equals(run.conclusion);
-        playShortBeep(isSuccess);
+        playPleasantChime();
 
         String title = isSuccess
                 ? "APK готов: " + repoName
@@ -586,7 +727,7 @@ public class MainActivity extends AppCompatActivity {
         }
         PendingIntent pi = PendingIntent.getActivity(this, (int) (run.id % 100000), openIntent, flags);
 
-        Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+        Uri soundUri = getPleasantSoundUri();
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, BUILD_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle(title)
@@ -947,7 +1088,7 @@ public class MainActivity extends AppCompatActivity {
                 if (runs.isEmpty()) {
                     if (targetRepo.equals(currentRepo)) {
                         pbBuild.setVisibility(View.GONE);
-                        tvBuildStatus.setText("Actions");
+                        applyApkBadgeIcon("Actions");
                     }
                     return;
                 }
@@ -956,7 +1097,7 @@ public class MainActivity extends AppCompatActivity {
                     watchedRunId = latest.id;
                     if (targetRepo.equals(currentRepo)) {
                         pbBuild.setVisibility(View.VISIBLE);
-                        tvBuildStatus.setText("Build");
+                        applyApkBadgeIcon("Build");
                     }
                     scheduleBuildCheck(5000);
                 } else {
@@ -967,9 +1108,9 @@ public class MainActivity extends AppCompatActivity {
                     if (targetRepo.equals(currentRepo)) {
                         pbBuild.setVisibility(View.GONE);
                         if ("success".equals(latest.conclusion)) {
-                            tvBuildStatus.setText("✅ APK");
+                            applyApkBadgeIcon("APK");
                         } else {
-                            tvBuildStatus.setText("❌ Ошибка");
+                            applyApkBadgeIcon("Ошибка");
                         }
                     }
                     if (notifyOnBuildDone) {
@@ -1362,7 +1503,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void showCreateMenuDialog() {
         String[] options = {
-                "📁 Загрузить папку",
+                "📁 Загрузить папку(и)",
                 "📋 Файл из буфера обмена",
                 "📄 Новый пустой файл",
                 "📁 Новая папка"
