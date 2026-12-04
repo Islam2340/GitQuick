@@ -34,6 +34,7 @@ import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.Base64;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
@@ -61,6 +62,7 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.view.GravityCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -321,6 +323,114 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean isImageFileName(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase();
+        return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                || lower.endsWith(".webp") || lower.endsWith(".gif");
+    }
+
+    private String getImageMimeType(String name) {
+        String lower = name.toLowerCase();
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".gif")) return "image/gif";
+        return "image/png";
+    }
+
+    private void openImagePreviewDialog(RowData item) {
+        if (api == null || currentRepo == null || item == null) return;
+        setLoading(true);
+        api.getFileContent(currentRepo, item.path, new GitHubApi.Callback<GitHubApi.FileData>() {
+            @Override
+            public void onSuccess(GitHubApi.FileData data) {
+                setLoading(false);
+                byte[] imgBytes = null;
+                if (data.contentBase64 != null && !data.contentBase64.isEmpty()) {
+                    try {
+                        String cleanB64 = data.contentBase64.replaceAll("\\s+", "");
+                        imgBytes = Base64.decode(cleanB64, Base64.DEFAULT);
+                    } catch (Exception ignored) {}
+                }
+                if ((imgBytes == null || imgBytes.length == 0) && data.text != null) {
+                    imgBytes = data.text.getBytes(StandardCharsets.ISO_8859_1);
+                }
+                if (imgBytes == null || imgBytes.length == 0) {
+                    Toast.makeText(MainActivity.this, "Не удалось декодировать картинку", Toast.LENGTH_LONG).show();
+                    return;
+                }
+
+                Bitmap bmp = BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.length);
+                if (bmp == null) {
+                    Toast.makeText(MainActivity.this, "Формат изображения не поддерживается", Toast.LENGTH_LONG).show();
+                    return;
+                }
+
+                final byte[] finalBytes = imgBytes;
+                File cacheDir = new File(getCacheDir(), "preview");
+                if (!cacheDir.exists()) cacheDir.mkdirs();
+                File outFile = new File(cacheDir, item.title);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(finalBytes);
+                } catch (Exception ignored) {}
+
+                float d = getResources().getDisplayMetrics().density;
+                LinearLayout box = new LinearLayout(MainActivity.this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                box.setGravity(Gravity.CENTER);
+                box.setBackgroundColor(Color.parseColor("#111318"));
+                box.setPadding((int) (16 * d), (int) (16 * d), (int) (16 * d), (int) (16 * d));
+
+                ImageView iv = new ImageView(MainActivity.this);
+                int maxSide = (int) (260 * d);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(maxSide, maxSide);
+                iv.setLayoutParams(ilp);
+                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                iv.setImageBitmap(bmp);
+
+                TextView tvInfo = new TextView(MainActivity.this);
+                tvInfo.setText(bmp.getWidth() + "x" + bmp.getHeight() + " px • " + formatSize(finalBytes.length));
+                tvInfo.setTextSize(12f);
+                tvInfo.setTextColor(Color.parseColor("#9CA3AF"));
+                tvInfo.setPadding(0, (int) (10 * d), 0, 0);
+
+                box.addView(iv);
+                box.addView(tvInfo);
+
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(item.title)
+                        .setView(box)
+                        .setPositiveButton("Открыть в галерее / фото", (dialog, which) -> openInExternalPhotoViewer(outFile, item.title))
+                        .setNeutralButton("Скачать", (dialog, which) -> {
+                            boolean saved = saveFileToDownloads(outFile, item.title);
+                            Toast.makeText(MainActivity.this,
+                                    saved ? "Сохранено в Загрузки: " + item.title : "Ошибка сохранения",
+                                    Toast.LENGTH_SHORT).show();
+                        })
+                        .setNegativeButton("Закрыть", null)
+                        .show();
+            }
+
+            @Override
+            public void onError(String error) {
+                setLoading(false);
+                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void openInExternalPhotoViewer(File file, String fileName) {
+        try {
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, getImageMimeType(fileName));
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(intent, "Открыть как фото"));
+        } catch (Exception e) {
+            Toast.makeText(this, "Не найдено приложение для просмотра фото", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void showStyledMenuDialog(String title, List<StyledMenuItem> items, java.util.function.IntConsumer onSelect) {
         float d = getResources().getDisplayMetrics().density;
         BaseAdapter menuAdapter = new BaseAdapter() {
@@ -415,9 +525,15 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onSuccess(GitHubApi.FileData data) {
                 setLoading(false);
-                byte[] raw = data.text != null
-                        ? data.text.getBytes(StandardCharsets.UTF_8)
-                        : new byte[0];
+                byte[] raw = null;
+                if (data.contentBase64 != null && !data.contentBase64.isEmpty()) {
+                    try {
+                        raw = Base64.decode(data.contentBase64.replaceAll("\\s+", ""), Base64.DEFAULT);
+                    } catch (Exception ignored) {}
+                }
+                if (raw == null) {
+                    raw = data.text != null ? data.text.getBytes(StandardCharsets.UTF_8) : new byte[0];
+                }
                 File tmp = new File(getCacheDir(), "dl_" + System.currentTimeMillis() + "_" + fileName);
                 try (FileOutputStream fos = new FileOutputStream(tmp)) {
                     fos.write(raw);
@@ -1359,22 +1475,31 @@ public class MainActivity extends AppCompatActivity {
     private void showFileActionsDialog(RowData item) {
         int dlMenuRes = getResources().getIdentifier("ic_menu_download", "drawable", getPackageName());
         String dlIcon = dlMenuRes != 0 ? "ic_menu_download" : "ic_menu_folder_upload";
-        List<StyledMenuItem> options = Arrays.asList(
-                new StyledMenuItem("Выбрать несколько", "ic_menu_select"),
-                new StyledMenuItem("Изменить", "ic_menu_edit"),
-                new StyledMenuItem("Скачать", dlIcon),
-                new StyledMenuItem("Переименовать", "ic_menu_rename"),
-                new StyledMenuItem("Удалить", "ic_menu_delete")
-        );
+        boolean isImg = isImageFileName(item.title);
+        List<StyledMenuItem> options = new ArrayList<>();
+        options.add(new StyledMenuItem("Выбрать несколько", "ic_menu_select"));
+        if (isImg) {
+            options.add(new StyledMenuItem("Открыть как фото", "ic_menu_edit"));
+        } else {
+            options.add(new StyledMenuItem("Изменить", "ic_menu_edit"));
+        }
+        options.add(new StyledMenuItem("Скачать", dlIcon));
+        options.add(new StyledMenuItem("Переименовать", "ic_menu_rename"));
+        options.add(new StyledMenuItem("Удалить", "ic_menu_delete"));
+
         showStyledMenuDialog(item.title, options, which -> {
             if (which == 0) {
                 enterSelectionMode(item);
             } else if (which == 1) {
-                saveScrollPosition();
-                Intent i = new Intent(MainActivity.this, EditorActivity.class);
-                i.putExtra("repo", currentRepo);
-                i.putExtra("path", item.path);
-                startActivity(i);
+                if (isImg) {
+                    openImagePreviewDialog(item);
+                } else {
+                    saveScrollPosition();
+                    Intent i = new Intent(MainActivity.this, EditorActivity.class);
+                    i.putExtra("repo", currentRepo);
+                    i.putExtra("path", item.path);
+                    startActivity(i);
+                }
             } else if (which == 2) {
                 downloadSingleRepoFile(item);
             } else if (which == 3) {
@@ -1679,7 +1804,7 @@ public class MainActivity extends AppCompatActivity {
         try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
-                String name = entry.getName().replace("\\", "/").replaceAll("^/+", "");
+                String name = entry.getName().replace("\", "/").replaceAll("^/+", "");
                 if (!entry.isDirectory()
                         && !name.isEmpty()
                         && !name.startsWith("__MACOSX/")
@@ -2238,7 +2363,7 @@ public class MainActivity extends AppCompatActivity {
         if (lower.endsWith(".js") || lower.endsWith(".json")) return Color.parseColor("#CA8A04");
         if (lower.endsWith(".gradle") || lower.endsWith(".yml") || lower.endsWith(".yaml")) return Color.parseColor("#0D9488");
         if (lower.endsWith(".bin") || lower.endsWith(".apk") || lower.endsWith(".zip")) return Color.parseColor("#2563EB");
-        if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".webp")) return Color.parseColor("#7C3AED");
+        if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp")) return Color.parseColor("#7C3AED");
         return Color.parseColor("#4B5563");
     }
 
@@ -2359,6 +2484,8 @@ public class MainActivity extends AppCompatActivity {
                     openRepository(item.path);
                 } else if ("dir".equals(item.type)) {
                     loadContents(currentRepo, item.path);
+                } else if (isImageFileName(item.title)) {
+                    openImagePreviewDialog(item);
                 } else {
                     saveScrollPosition();
                     Intent i = new Intent(MainActivity.this, EditorActivity.class);
