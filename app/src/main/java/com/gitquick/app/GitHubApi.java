@@ -229,6 +229,42 @@ public class GitHubApi {
             }
         }).start();
     }
+    public void renameRepo(String repoFullName, String newName, Callback<RepoItem> cb) {
+        new Thread(() -> {
+            try {
+                JSONObject json = new JSONObject();
+                json.put("name", newName);
+
+                RequestBody body = RequestBody.create(json.toString(), JSON_TYPE);
+                Request req = authRequest(BASE_URL + "/repos/" + repoFullName)
+                        .patch(body)
+                        .build();
+
+                try (Response resp = client.newCall(req).execute()) {
+                    String respStr = resp.body() != null ? resp.body().string() : "";
+                    if (!resp.isSuccessful()) {
+                        String msg = "Ошибка переименования (" + resp.code() + ")";
+                        try {
+                            JSONObject err = new JSONObject(respStr);
+                            if (err.has("message")) msg += ": " + err.getString("message");
+                        } catch (Exception ignored) {}
+                        postError(cb, msg);
+                        return;
+                    }
+                    JSONObject obj = new JSONObject(respStr);
+                    RepoItem updated = new RepoItem(
+                            obj.getString("full_name"),
+                            obj.optString("default_branch", "main"),
+                            obj.optBoolean("private", false)
+                    );
+                    postSuccess(cb, updated);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
 
     public void getContents(String repo, String path, Callback<List<ContentItem>> cb) {
         new Thread(() -> {
