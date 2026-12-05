@@ -382,6 +382,55 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    private void showRenameRepoDialog(RowData item) {
+        String oldFullName = item.path;
+        String oldShortName = oldFullName.contains("/")
+                ? oldFullName.substring(oldFullName.lastIndexOf('/') + 1)
+                : oldFullName;
+
+        EditText et = new EditText(this);
+        et.setText(oldShortName);
+        et.setSelection(oldShortName.length());
+        et.setSingleLine(true);
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        et.setPadding(pad, pad, pad, pad);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Переименовать репозиторий")
+                .setView(et)
+                .setPositiveButton("Сохранить", (d, w) -> {
+                    String newShortName = et.getText().toString().trim().replace(" ", "-");
+                    if (newShortName.isEmpty() || newShortName.equals(oldShortName)) return;
+
+                    setLoading(true);
+                    api.renameRepo(oldFullName, newShortName, new GitHubApi.Callback<GitHubApi.RepoItem>() {
+                        @Override
+                        public void onSuccess(GitHubApi.RepoItem updated) {
+                            setLoading(false);
+                            if (item.pinned) {
+                                prefs.togglePinRepo(oldFullName);
+                                if (!prefs.getPinnedRepos().contains(updated.fullName)) {
+                                    prefs.togglePinRepo(updated.fullName);
+                                }
+                            }
+                            if (oldFullName.equals(prefs.getSelfRepo())) {
+                                prefs.saveSelfRepo(updated.fullName);
+                            }
+                            Toast.makeText(MainActivity.this, "Переименован в " + updated.fullName, Toast.LENGTH_SHORT).show();
+                            loadRepos();
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            setLoading(false);
+                            Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
     private boolean isImageFileName(String name) {
         if (name == null) return false;
         String lower = name.toLowerCase();
@@ -2574,6 +2623,7 @@ public class MainActivity extends AppCompatActivity {
                     String dlIcon = dlMenuRes != 0 ? "ic_menu_download" : "ic_menu_folder_upload";
                     List<StyledMenuItem> repoOptions = Arrays.asList(
                             new StyledMenuItem(pinAction, "ic_menu_select"),
+                            new StyledMenuItem("Переименовать", "ic_menu_rename"),
                             new StyledMenuItem("Скачать ZIP", dlIcon)
                     );
                     showStyledMenuDialog(item.title, repoOptions, which -> {
@@ -2584,6 +2634,8 @@ public class MainActivity extends AppCompatActivity {
                                     Toast.LENGTH_SHORT).show();
                             renderRepoList(etSearchRepo.getText().toString());
                         } else if (which == 1) {
+                            showRenameRepoDialog(item);
+                        } else if (which == 2) {
                             downloadRepoZipByName(item.path);
                         }
                     });
