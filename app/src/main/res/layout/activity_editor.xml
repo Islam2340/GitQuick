@@ -162,17 +162,62 @@
         android:indeterminate="true"
         android:visibility="gone" />
 
-    <EditText
-        android:id="@+id/etCode"
+    <!-- Редактор с колонкой номеров строк -->
+    <ScrollView
+        android:id="@+id/svEditor"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:gravity="top|start"
-        android:inputType="textMultiLine|textNoSuggestions"
-        android:typeface="monospace"
-        android:textSize="12sp"
-        android:textColor="@color/text_primary"
-        android:padding="10dp"
-        android:scrollbars="vertical"
-        android:background="@android:color/transparent" />
+        android:fillViewport="true"
+        android:scrollbars="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvLineNumbers"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:minWidth="38dp"
+                android:gravity="top|end"
+                android:typeface="monospace"
+                android:textSize="12sp"
+                android:textColor="@color/text_secondary"
+                android:alpha="0.65"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp"
+                android:paddingStart="6dp"
+                android:paddingEnd="8dp"
+                android:text="1" />
+
+            <View
+                android:layout_width="1dp"
+                android:layout_height="match_parent"
+                android:background="@color/bg_card_stroke" />
+
+            <HorizontalScrollView
+                android:id="@+id/hsvCode"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:fillViewport="true"
+                android:scrollbars="horizontal">
+
+                <EditText
+                    android:id="@+id/etCode"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="top|start"
+                    android:inputType="textMultiLine|textNoSuggestions"
+                    android:typeface="monospace"
+                    android:textSize="12sp"
+                    android:textColor="@color/text_primary"
+                    android:padding="10dp"
+                    android:scrollHorizontally="true"
+                    android:background="@android:color/transparent" />
+            </HorizontalScrollView>
+        </LinearLayout>
+    </ScrollView>
 </LinearLayout>
