@@ -38,6 +38,9 @@ public class GitHubApi {
 
     public interface PreviousCommitCallback {
         void onCommit(String sha, String message);
+        default void onCommit(String sha, String shortSha, String message) {
+            onCommit(sha, message);
+        }
         void onError(String error);
     }
 
@@ -143,7 +146,13 @@ public class GitHubApi {
     }
 
     private void postCommit(PreviousCommitCallback cb, String sha, String msg) {
-        if (cb != null) mainHandler.post(() -> cb.onCommit(sha, msg));
+        if (cb != null) {
+            String shortSha = sha.length() > 7 ? sha.substring(0, 7) : sha;
+            mainHandler.post(() -> {
+                cb.onCommit(sha, msg);
+                cb.onCommit(sha, shortSha, msg);
+            });
+        }
     }
 
     private void postCommitError(PreviousCommitCallback cb, String err) {
