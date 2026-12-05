@@ -229,6 +229,7 @@ public class GitHubApi {
             }
         }).start();
     }
+
     public void renameRepo(String repoFullName, String newName, Callback<RepoItem> cb) {
         new Thread(() -> {
             try {
@@ -264,7 +265,6 @@ public class GitHubApi {
             }
         }).start();
     }
-
 
     public void getContents(String repo, String path, Callback<List<ContentItem>> cb) {
         new Thread(() -> {
