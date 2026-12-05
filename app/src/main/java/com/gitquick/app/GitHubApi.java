@@ -36,6 +36,11 @@ public class GitHubApi {
         void onError(String error);
     }
 
+    public interface PreviousCommitCallback {
+        void onCommit(String sha, String message);
+        void onError(String error);
+    }
+
     public static class RepoItem {
         public final String fullName;
         public final String defaultBranch;
@@ -76,18 +81,23 @@ public class GitHubApi {
 
     public static class WorkflowRun {
         public final long id;
+        public final long workflowId;
         public final String name;
         public final String status;
         public final String conclusion;
         public final String commitMsg;
+        public final String headBranch;
         public final String createdAt;
 
-        public WorkflowRun(long id, String name, String status, String conclusion, String commitMsg, String createdAt) {
+        public WorkflowRun(long id, long workflowId, String name, String status, String conclusion,
+                           String commitMsg, String headBranch, String createdAt) {
             this.id = id;
+            this.workflowId = workflowId;
             this.name = name;
             this.status = status;
             this.conclusion = conclusion;
             this.commitMsg = commitMsg;
+            this.headBranch = headBranch;
             this.createdAt = createdAt;
         }
     }
@@ -129,6 +139,14 @@ public class GitHubApi {
     }
 
     private <T> void postError(Callback<T> cb, String err) {
+        if (cb != null) mainHandler.post(() -> cb.onError(err));
+    }
+
+    private void postCommit(PreviousCommitCallback cb, String sha, String msg) {
+        if (cb != null) mainHandler.post(() -> cb.onCommit(sha, msg));
+    }
+
+    private void postCommitError(PreviousCommitCallback cb, String err) {
         if (cb != null) mainHandler.post(() -> cb.onError(err));
     }
 
@@ -497,10 +515,12 @@ public class GitHubApi {
                             }
                             list.add(new WorkflowRun(
                                     o.getLong("id"),
+                                    o.optLong("workflow_id", 0L),
                                     o.optString("name", "Build"),
                                     o.optString("status", ""),
                                     o.optString("conclusion", ""),
                                     commitMsg,
+                                    o.optString("head_branch", "main"),
                                     o.optString("created_at", "")
                             ));
                         }
@@ -509,6 +529,146 @@ public class GitHubApi {
                 }
             } catch (Exception e) {
                 postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void cancelWorkflowRun(String repo, long runId, Callback<Void> cb) {
+        new Thread(() -> {
+            try {
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/actions/runs/" + runId + "/cancel")
+                        .post(RequestBody.create("", JSON_TYPE))
+                        .build();
+                try (Response resp = client.newCall(req).execute()) {
+                    if (!resp.isSuccessful() && resp.code() != 202) {
+                        postError(cb, "Ошибка отмены сборки (" + resp.code() + ")");
+                        return;
+                    }
+                    postSuccess(cb, null);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void getPreviousCommit(String repo, String branch, PreviousCommitCallback cb) {
+        new Thread(() -> {
+            try {
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/commits?sha=" + android.net.Uri.encode(branch) + "&per_page=2").build();
+                try (Response resp = client.newCall(req).execute()) {
+                    String body = resp.body() != null ? resp.body().string() : "";
+                    if (!resp.isSuccessful()) {
+                        postCommitError(cb, "Ошибка чтения коммитов (" + resp.code() + ")");
+                        return;
+                    }
+                    JSONArray arr = new JSONArray(body);
+                    if (arr.length() < 2) {
+                        postCommitError(cb, "Нет предыдущего коммита для отката");
+                        return;
+                    }
+                    JSONObject prev = arr.getJSONObject(1);
+                    String sha = prev.optString("sha", "");
+                    String msg = "";
+                    if (prev.has("commit") && !prev.isNull("commit")) {
+                        msg = prev.getJSONObject("commit").optString("message", "");
+                    }
+                    if (sha.isEmpty()) {
+                        postCommitError(cb, "Не удалось получить SHA предыдущего коммита");
+                        return;
+                    }
+                    postCommit(cb, sha, msg);
+                }
+            } catch (Exception e) {
+                postCommitError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void resetBranchToCommit(String repo, String branch, String targetSha, Callback<Void> cb) {
+        new Thread(() -> {
+            try {
+                JSONObject json = new JSONObject();
+                json.put("sha", targetSha);
+                json.put("force", true);
+
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/git/refs/heads/" + encodePath(branch))
+                        .patch(RequestBody.create(json.toString(), JSON_TYPE))
+                        .build();
+                try (Response resp = client.newCall(req).execute()) {
+                    if (!resp.isSuccessful()) {
+                        postError(cb, "Ошибка отката ветки (" + resp.code() + ")");
+                        return;
+                    }
+                    postSuccess(cb, null);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void triggerWorkflowDispatch(String repo, long workflowId, String ref, Callback<Void> cb) {
+        new Thread(() -> {
+            try {
+                JSONObject json = new JSONObject();
+                json.put("ref", ref);
+
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/actions/workflows/" + workflowId + "/dispatches")
+                        .post(RequestBody.create(json.toString(), JSON_TYPE))
+                        .build();
+                try (Response resp = client.newCall(req).execute()) {
+                    if (!resp.isSuccessful() && resp.code() != 204) {
+                        postError(cb, "Ошибка запуска workflow (" + resp.code() + ")");
+                        return;
+                    }
+                    postSuccess(cb, null);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void getFailedJobLog(String repo, long runId, Callback<String> cb) {
+        new Thread(() -> {
+            try {
+                Request jobsReq = authRequest(BASE_URL + "/repos/" + repo + "/actions/runs/" + runId + "/jobs").build();
+                long failedJobId = -1L;
+                String failedJobName = "";
+                try (Response resp = client.newCall(jobsReq).execute()) {
+                    if (resp.isSuccessful() && resp.body() != null) {
+                        JSONArray jobs = new JSONObject(resp.body().string()).optJSONArray("jobs");
+                        if (jobs != null) {
+                            for (int i = 0; i < jobs.length(); i++) {
+                                JSONObject j = jobs.getJSONObject(i);
+                                if ("failure".equals(j.optString("conclusion", ""))) {
+                                    failedJobId = j.optLong("id", -1L);
+                                    failedJobName = j.optString("name", "Job");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (failedJobId == -1L) {
+                    postError(cb, "Упавшие джобы не найдены");
+                    return;
+                }
+
+                Request logReq = authRequest(BASE_URL + "/repos/" + repo + "/actions/jobs/" + failedJobId + "/logs").build();
+                try (Response logResp = client.newCall(logReq).execute()) {
+                    if (!logResp.isSuccessful() || logResp.body() == null) {
+                        postError(cb, "Не удалось загрузить лог (" + logResp.code() + ")");
+                        return;
+                    }
+                    String fullLog = logResp.body().string();
+                    String tail = fullLog.length() > 4000 ? fullLog.substring(fullLog.length() - 4000) : fullLog;
+                    postSuccess(cb, "Job: " + failedJobName + "\n\n" + tail);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка чтения лога: " + e.getMessage());
             }
         }).start();
     }
