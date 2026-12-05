@@ -9,7 +9,10 @@ import android.text.Layout;
 import android.text.Spannable;
 import android.text.TextWatcher;
 import android.text.style.BackgroundColorSpan;
+import android.util.TypedValue;
 import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -33,6 +36,8 @@ import java.util.Locale;
 public class EditorActivity extends AppCompatActivity {
 
     private static final float[] FONT_SIZES = {11f, 12f, 14f};
+    private static final float MIN_FONT_SIZE = 7f;
+    private static final float MAX_FONT_SIZE = 24f;
     private static final int COLOR_ALL_MATCHES = Color.parseColor("#55FACC15");
     private static final int COLOR_ACTIVE_MATCH = Color.parseColor("#E6F59E0B");
 
@@ -46,6 +51,10 @@ public class EditorActivity extends AppCompatActivity {
     private LinearLayout searchBar;
     private ProgressBar progressBar;
     private Button btnBackEditor, btnFontSize, btnUndoPaste, btnSearchToggle, btnReplaceClipboard, btnSave, btnPrevMatch, btnNextMatch, btnCloseSearch;
+
+    private ScaleGestureDetector scaleDetector;
+    private float currentFontSizeSp = 12f;
+    private boolean isPinching = false;
 
     private final List<Integer> matchIndices = new ArrayList<>();
     private final List<BackgroundColorSpan> activeSpans = new ArrayList<>();
@@ -86,7 +95,21 @@ public class EditorActivity extends AppCompatActivity {
 
         tvFilePath.setText(path);
         etCode.setHorizontallyScrolling(true);
-        applyFontSize(FONT_SIZES[fontSizeIndex]);
+        currentFontSizeSp = FONT_SIZES[fontSizeIndex];
+        applyFontSize(currentFontSizeSp);
+
+        scaleDetector = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override
+            public boolean onScale(ScaleGestureDetector detector) {
+                float newSize = currentFontSizeSp * detector.getScaleFactor();
+                newSize = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, newSize));
+                if (Math.abs(newSize - currentFontSizeSp) >= 0.15f) {
+                    currentFontSizeSp = newSize;
+                    applyFontSize(currentFontSizeSp);
+                }
+                return true;
+            }
+        });
 
         etCode.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -101,9 +124,9 @@ public class EditorActivity extends AppCompatActivity {
 
         btnFontSize.setOnClickListener(v -> {
             fontSizeIndex = (fontSizeIndex + 1) % FONT_SIZES.length;
-            float size = FONT_SIZES[fontSizeIndex];
-            applyFontSize(size);
-            Toast.makeText(this, "Шрифт: " + (int) size + "sp", Toast.LENGTH_SHORT).show();
+            currentFontSizeSp = FONT_SIZES[fontSizeIndex];
+            applyFontSize(currentFontSizeSp);
+            Toast.makeText(this, "Шрифт: " + (int) currentFontSizeSp + "sp", Toast.LENGTH_SHORT).show();
         });
 
         btnUndoPaste.setOnClickListener(v -> {
@@ -146,9 +169,38 @@ public class EditorActivity extends AppCompatActivity {
         loadFile();
     }
 
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (scaleDetector != null && svEditor != null) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                isPinching = false;
+            }
+
+            if (ev.getPointerCount() >= 2 && !isPinching) {
+                isPinching = true;
+                MotionEvent cancel = MotionEvent.obtain(ev);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+            }
+
+            if (isPinching) {
+                scaleDetector.onTouchEvent(ev);
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    isPinching = false;
+                }
+                return true;
+            }
+
+            scaleDetector.onTouchEvent(ev);
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
     private void applyFontSize(float sizeSp) {
-        etCode.setTextSize(sizeSp);
-        tvLineNumbers.setTextSize(sizeSp);
+        etCode.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
+        tvLineNumbers.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
     }
 
     private void updateLineNumbers(CharSequence text) {
