@@ -260,6 +260,8 @@ public class MainActivity extends AppCompatActivity {
         btnCreate.setOnClickListener(v -> {
             if (selectionMode) {
                 confirmBatchDelete();
+            } else if (currentRepo == null) {
+                showCreateRepoDialog();
             } else {
                 showCreateMenuDialog();
             }
@@ -321,6 +323,63 @@ public class MainActivity extends AppCompatActivity {
                 scheduleBuildCheck(1000);
             }
         }
+    }
+
+    private void showCreateRepoDialog() {
+        float d = getResources().getDisplayMetrics().density;
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (18 * d);
+        layout.setPadding(pad, (int) (10 * d), pad, (int) (4 * d));
+
+        EditText etName = new EditText(this);
+        etName.setHint("Название репозитория (например: MyApp)");
+        etName.setSingleLine(true);
+
+        EditText etDesc = new EditText(this);
+        etDesc.setHint("Описание (необязательно)");
+        etDesc.setSingleLine(true);
+
+        CheckBox cbPrivate = new CheckBox(this);
+        cbPrivate.setText("Приватный репозиторий (Private)");
+        cbPrivate.setChecked(true);
+        cbPrivate.setPadding(0, (int) (10 * d), 0, 0);
+
+        layout.addView(etName);
+        layout.addView(etDesc);
+        layout.addView(cbPrivate);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Новый репозиторий")
+                .setView(layout)
+                .setPositiveButton("Создать", (dialog, which) -> {
+                    String rawName = etName.getText().toString().trim().replace(" ", "-");
+                    if (rawName.isEmpty()) {
+                        Toast.makeText(this, "Введи название репозитория", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    String desc = etDesc.getText().toString().trim();
+                    boolean isPriv = cbPrivate.isChecked();
+
+                    setLoading(true);
+                    api.createRepo(rawName, desc, isPriv, new GitHubApi.Callback<GitHubApi.RepoItem>() {
+                        @Override
+                        public void onSuccess(GitHubApi.RepoItem created) {
+                            setLoading(false);
+                            hapticLight(recyclerView);
+                            Toast.makeText(MainActivity.this, "Создан: " + created.fullName, Toast.LENGTH_SHORT).show();
+                            openRepository(created.fullName);
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            setLoading(false);
+                            Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     private boolean isImageFileName(String name) {
@@ -2391,7 +2450,7 @@ public class MainActivity extends AppCompatActivity {
             tvHeader.setText(inRepo ? (currentPath.isEmpty() ? currentRepo : currentRepo + "/" + currentPath) : "Репозитории");
             btnBack.setText("← Назад");
             btnPickFile.setText("+ Файлы");
-            btnCreate.setText("+ Создать");
+            btnCreate.setText(inRepo ? "+ Создать" : "+ Репозиторий");
         }
         etSearchRepo.setVisibility(inRepo ? View.GONE : View.VISIBLE);
         btnMenu.setVisibility(inRepo ? View.VISIBLE : View.GONE);
@@ -2400,7 +2459,7 @@ public class MainActivity extends AppCompatActivity {
         layoutBuildStatus.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         btnBack.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         btnPickFile.setVisibility(inRepo ? View.VISIBLE : View.GONE);
-        btnCreate.setVisibility(inRepo ? View.VISIBLE : View.GONE);
+        btnCreate.setVisibility(View.VISIBLE);
         drawerLayout.setDrawerLockMode(inRepo ? DrawerLayout.LOCK_MODE_UNLOCKED : DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
     }
 
