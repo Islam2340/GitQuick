@@ -15,8 +15,10 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -37,8 +39,10 @@ public class EditorActivity extends AppCompatActivity {
     private GitHubApi api;
     private String repo, path, currentSha;
 
-    private TextView tvFilePath, tvMatchCount;
+    private TextView tvFilePath, tvMatchCount, tvLineNumbers;
     private EditText etCode, etSearchQuery;
+    private ScrollView svEditor;
+    private HorizontalScrollView hsvCode;
     private LinearLayout searchBar;
     private ProgressBar progressBar;
     private Button btnBackEditor, btnFontSize, btnUndoPaste, btnSearchToggle, btnReplaceClipboard, btnSave, btnPrevMatch, btnNextMatch, btnCloseSearch;
@@ -48,6 +52,7 @@ public class EditorActivity extends AppCompatActivity {
     private int currentMatchPos = -1;
     private int lastQueryLen = 0;
     private int fontSizeIndex = 1;
+    private int lastLineCount = -1;
     private String previousBeforeClipboard = null;
     private boolean closingSearch = false;
 
@@ -62,6 +67,9 @@ public class EditorActivity extends AppCompatActivity {
 
         tvFilePath = findViewById(R.id.tvFilePath);
         tvMatchCount = findViewById(R.id.tvMatchCount);
+        tvLineNumbers = findViewById(R.id.tvLineNumbers);
+        svEditor = findViewById(R.id.svEditor);
+        hsvCode = findViewById(R.id.hsvCode);
         etCode = findViewById(R.id.etCode);
         etSearchQuery = findViewById(R.id.etSearchQuery);
         searchBar = findViewById(R.id.searchBar);
@@ -77,14 +85,24 @@ public class EditorActivity extends AppCompatActivity {
         btnCloseSearch = findViewById(R.id.btnCloseSearch);
 
         tvFilePath.setText(path);
-        etCode.setTextSize(FONT_SIZES[fontSizeIndex]);
+        etCode.setHorizontallyScrolling(true);
+        applyFontSize(FONT_SIZES[fontSizeIndex]);
+
+        etCode.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                updateLineNumbers(s);
+            }
+        });
+        updateLineNumbers(etCode.getText());
 
         btnBackEditor.setOnClickListener(v -> finish());
 
         btnFontSize.setOnClickListener(v -> {
             fontSizeIndex = (fontSizeIndex + 1) % FONT_SIZES.length;
             float size = FONT_SIZES[fontSizeIndex];
-            etCode.setTextSize(size);
+            applyFontSize(size);
             Toast.makeText(this, "Шрифт: " + (int) size + "sp", Toast.LENGTH_SHORT).show();
         });
 
@@ -126,6 +144,32 @@ public class EditorActivity extends AppCompatActivity {
         });
 
         loadFile();
+    }
+
+    private void applyFontSize(float sizeSp) {
+        etCode.setTextSize(sizeSp);
+        tvLineNumbers.setTextSize(sizeSp);
+    }
+
+    private void updateLineNumbers(CharSequence text) {
+        int lines = 1;
+        if (text != null) {
+            int len = text.length();
+            for (int i = 0; i < len; i++) {
+                if (text.charAt(i) == '\n') {
+                    lines++;
+                }
+            }
+        }
+        if (lines == lastLineCount) return;
+        lastLineCount = lines;
+
+        StringBuilder sb = new StringBuilder(lines * 5);
+        for (int i = 1; i <= lines; i++) {
+            sb.append(i);
+            if (i < lines) sb.append('\n');
+        }
+        tvLineNumbers.setText(sb.toString());
     }
 
     private void clearHighlights() {
@@ -242,8 +286,11 @@ public class EditorActivity extends AppCompatActivity {
             Layout layout = etCode.getLayout();
             if (layout == null) return;
             int line = layout.getLineForOffset(offset);
-            int y = layout.getLineTop(line) - etCode.getHeight() / 3;
-            etCode.scrollTo(0, Math.max(0, y));
+            int y = layout.getLineTop(line) - svEditor.getHeight() / 3;
+            svEditor.scrollTo(0, Math.max(0, y));
+
+            float x = layout.getPrimaryHorizontal(offset);
+            hsvCode.scrollTo(Math.max(0, (int) x - hsvCode.getWidth() / 4), 0);
         });
     }
 
