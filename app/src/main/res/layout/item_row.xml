@@ -45,4 +45,14 @@
             android:textColor="@color/text_secondary"
             android:visibility="gone" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvTrailing"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:textSize="11sp"
+        android:textColor="@color/text_secondary"
+        android:singleLine="true"
+        android:visibility="gone" />
 </LinearLayout>
