@@ -38,8 +38,13 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
+import java.util.TimeZone;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -135,6 +140,31 @@ public class ActionsActivity extends AppCompatActivity {
     protected void onDestroy() {
         stopAutoPollAndAnimation();
         super.onDestroy();
+    }
+
+    private String formatSmartDateTime(String isoDate) {
+        if (isoDate == null || isoDate.trim().isEmpty()) return "";
+        try {
+            SimpleDateFormat parser = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+            parser.setTimeZone(TimeZone.getTimeZone("UTC"));
+            Date date = parser.parse(isoDate);
+            if (date == null) return "";
+
+            Calendar itemCal = Calendar.getInstance();
+            itemCal.setTime(date);
+
+            Calendar nowCal = Calendar.getInstance();
+            boolean isToday = itemCal.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR)
+                    && itemCal.get(Calendar.DAY_OF_YEAR) == nowCal.get(Calendar.DAY_OF_YEAR);
+
+            SimpleDateFormat outFmt = new SimpleDateFormat(
+                    isToday ? "HH:mm" : "dd.MM HH:mm",
+                    Locale.getDefault()
+            );
+            return outFmt.format(date);
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private GitHubApi.WorkflowRun findFirstActiveRun() {
@@ -535,12 +565,13 @@ public class ActionsActivity extends AppCompatActivity {
 
     class RunsAdapter extends RecyclerView.Adapter<RunsAdapter.VH> {
         class VH extends RecyclerView.ViewHolder {
-            TextView tvIcon, tvTitle, tvSubtitle;
+            TextView tvIcon, tvTitle, tvSubtitle, tvTrailing;
             VH(View v) {
                 super(v);
                 tvIcon = v.findViewById(R.id.tvIcon);
                 tvTitle = v.findViewById(R.id.tvTitle);
                 tvSubtitle = v.findViewById(R.id.tvSubtitle);
+                tvTrailing = v.findViewById(R.id.tvTrailing);
             }
         }
 
@@ -557,6 +588,16 @@ public class ActionsActivity extends AppCompatActivity {
             String msg = r.commitMsg == null ? "" : r.commitMsg.trim();
             h.tvTitle.setText(msg.isEmpty() ? r.name : msg);
             h.tvSubtitle.setVisibility(View.VISIBLE);
+
+            if (h.tvTrailing != null) {
+                String timeText = formatSmartDateTime(r.createdAt);
+                if (!timeText.isEmpty()) {
+                    h.tvTrailing.setText(timeText);
+                    h.tvTrailing.setVisibility(View.VISIBLE);
+                } else {
+                    h.tvTrailing.setVisibility(View.GONE);
+                }
+            }
 
             String badgeText;
             int badgeColor;
