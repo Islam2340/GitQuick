@@ -45,11 +45,13 @@ public class GitHubApi {
         public final String fullName;
         public final String defaultBranch;
         public final boolean isPrivate;
+        public final String updatedAt;
 
-        public RepoItem(String fullName, String defaultBranch, boolean isPrivate) {
+        public RepoItem(String fullName, String defaultBranch, boolean isPrivate, String updatedAt) {
             this.fullName = fullName;
             this.defaultBranch = defaultBranch;
             this.isPrivate = isPrivate;
+            this.updatedAt = updatedAt;
         }
     }
 
@@ -180,7 +182,8 @@ public class GitHubApi {
                         list.add(new RepoItem(
                                 o.getString("full_name"),
                                 o.optString("default_branch", "main"),
-                                o.optBoolean("private", false)
+                                o.optBoolean("private", false),
+                                o.optString("pushed_at", o.optString("updated_at", ""))
                         ));
                     }
                     postSuccess(cb, list);
@@ -220,7 +223,8 @@ public class GitHubApi {
                     RepoItem created = new RepoItem(
                             obj.getString("full_name"),
                             obj.optString("default_branch", "main"),
-                            obj.optBoolean("private", isPrivate)
+                            obj.optBoolean("private", isPrivate),
+                            obj.optString("pushed_at", obj.optString("updated_at", ""))
                     );
                     postSuccess(cb, created);
                 }
@@ -256,7 +260,8 @@ public class GitHubApi {
                     RepoItem updated = new RepoItem(
                             obj.getString("full_name"),
                             obj.optString("default_branch", "main"),
-                            obj.optBoolean("private", false)
+                            obj.optBoolean("private", false),
+                            obj.optString("pushed_at", obj.optString("updated_at", ""))
                     );
                     postSuccess(cb, updated);
                 }
