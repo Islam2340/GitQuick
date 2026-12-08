@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
@@ -498,7 +499,6 @@ public class GitHubApi {
         }).start();
     }
 
-
     public void searchRepoFiles(String repo, String branch, Callback<List<ContentItem>> cb) {
         new Thread(() -> {
             try {
@@ -765,13 +765,62 @@ public class GitHubApi {
                         return;
                     }
                     String fullLog = logResp.body().string();
-                    String tail = fullLog.length() > 4000 ? fullLog.substring(fullLog.length() - 4000) : fullLog;
-                    postSuccess(cb, "Job: " + failedJobName + "\n\n" + tail);
+                    String smartSummary = extractRelevantErrors(fullLog);
+                    String tail = fullLog.length() > 12000
+                            ? fullLog.substring(fullLog.length() - 12000)
+                            : fullLog;
+
+                    String combined = "Job: " + failedJobName + "\n\n"
+                            + (smartSummary.isEmpty() ? "" : "=== ОШИБКИ ===\n" + smartSummary + "\n\n=== ХВОСТ ЛОГА ===\n")
+                            + tail;
+                    if (combined.length() > 16000) {
+                        combined = combined.substring(combined.length() - 16000);
+                    }
+                    postSuccess(cb, combined);
                 }
             } catch (Exception e) {
                 postError(cb, "Ошибка чтения лога: " + e.getMessage());
             }
         }).start();
+    }
+
+    private String extractRelevantErrors(String fullLog) {
+        if (fullLog == null || fullLog.isEmpty()) return "";
+        String[] lines = fullLog.split("\\R");
+        boolean[] mark = new boolean[lines.length];
+
+        for (int i = 0; i < lines.length; i++) {
+            String l = lines[i];
+            String lower = l.toLowerCase(Locale.ROOT);
+            boolean hit = l.contains("error:")
+                    || l.contains("FAILURE:")
+                    || l.contains("Execution failed")
+                    || lower.contains("cannot find symbol")
+                    || lower.contains("does not exist")
+                    || lower.contains("unreported exception")
+                    || lower.contains("incompatible types")
+                    || lower.contains("aapt2")
+                    || lower.contains("failed:");
+
+            if (hit) {
+                int from = Math.max(0, i - 1);
+                int to = Math.min(lines.length - 1, i + 4);
+                for (int k = from; k <= to; k++) {
+                    mark[k] = true;
+                }
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        for (int i = 0; i < lines.length; i++) {
+            if (!mark[i]) continue;
+            String clean = lines[i].replaceFirst("^\\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z\\s*", "");
+            sb.append(clean).append('\n');
+            count++;
+            if (count >= 90 || sb.length() > 6000) break;
+        }
+        return sb.toString().trim();
     }
 
     public void getArtifacts(String repo, long runId, Callback<List<ArtifactItem>> cb) {
