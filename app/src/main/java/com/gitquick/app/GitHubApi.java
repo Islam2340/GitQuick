@@ -45,13 +45,11 @@ public class GitHubApi {
         public final String fullName;
         public final String defaultBranch;
         public final boolean isPrivate;
-        public final String updatedAt;
 
-        public RepoItem(String fullName, String defaultBranch, boolean isPrivate, String updatedAt) {
+        public RepoItem(String fullName, String defaultBranch, boolean isPrivate) {
             this.fullName = fullName;
             this.defaultBranch = defaultBranch;
             this.isPrivate = isPrivate;
-            this.updatedAt = updatedAt;
         }
     }
 
@@ -182,8 +180,7 @@ public class GitHubApi {
                         list.add(new RepoItem(
                                 o.getString("full_name"),
                                 o.optString("default_branch", "main"),
-                                o.optBoolean("private", false),
-                                o.optString("pushed_at", o.optString("updated_at", ""))
+                                o.optBoolean("private", false)
                         ));
                     }
                     postSuccess(cb, list);
@@ -223,8 +220,7 @@ public class GitHubApi {
                     RepoItem created = new RepoItem(
                             obj.getString("full_name"),
                             obj.optString("default_branch", "main"),
-                            obj.optBoolean("private", isPrivate),
-                            obj.optString("pushed_at", obj.optString("updated_at", ""))
+                            obj.optBoolean("private", isPrivate)
                     );
                     postSuccess(cb, created);
                 }
@@ -260,8 +256,7 @@ public class GitHubApi {
                     RepoItem updated = new RepoItem(
                             obj.getString("full_name"),
                             obj.optString("default_branch", "main"),
-                            obj.optBoolean("private", false),
-                            obj.optString("pushed_at", obj.optString("updated_at", ""))
+                            obj.optBoolean("private", false)
                     );
                     postSuccess(cb, updated);
                 }
@@ -496,6 +491,64 @@ public class GitHubApi {
                 postError(cb, e.getMessage());
             }
         }).start();
+    }
+
+
+    public void searchRepoFiles(String repo, String branch, Callback<List<ContentItem>> cb) {
+        new Thread(() -> {
+            try {
+                String targetBranch = (branch == null || branch.trim().isEmpty()) ? "main" : branch.trim();
+                Request treeReq = authRequest(BASE_URL + "/repos/" + repo + "/git/trees/" + encodePath(targetBranch) + "?recursive=1").build();
+                try (Response tr = client.newCall(treeReq).execute()) {
+                    if (!tr.isSuccessful() || tr.body() == null) {
+                        Request repoReq = authRequest(BASE_URL + "/repos/" + repo).build();
+                        try (Response rr = client.newCall(repoReq).execute()) {
+                            if (rr.isSuccessful() && rr.body() != null) {
+                                String fallbackBranch = new JSONObject(rr.body().string()).optString("default_branch", "main");
+                                if (!fallbackBranch.equals(targetBranch)) {
+                                    Request retryReq = authRequest(BASE_URL + "/repos/" + repo + "/git/trees/" + encodePath(fallbackBranch) + "?recursive=1").build();
+                                    try (Response retryResp = client.newCall(retryReq).execute()) {
+                                        if (retryResp.isSuccessful() && retryResp.body() != null) {
+                                            parseTreeBlobs(retryResp.body().string(), cb);
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        postError(cb, "Ошибка чтения дерева файлов (" + tr.code() + ")");
+                        return;
+                    }
+                    parseTreeBlobs(tr.body().string(), cb);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка поиска: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    private void parseTreeBlobs(String body, Callback<List<ContentItem>> cb) throws Exception {
+        JSONObject obj = new JSONObject(body);
+        JSONArray tree = obj.optJSONArray("tree");
+        List<ContentItem> files = new ArrayList<>();
+        if (tree != null) {
+            for (int i = 0; i < tree.length(); i++) {
+                JSONObject node = tree.getJSONObject(i);
+                if ("blob".equals(node.optString("type"))) {
+                    String p = node.getString("path");
+                    String name = p.contains("/") ? p.substring(p.lastIndexOf('/') + 1) : p;
+                    files.add(new ContentItem(
+                            name,
+                            p,
+                            "file",
+                            node.optString("sha", ""),
+                            node.optLong("size", 0L)
+                    ));
+                }
+            }
+        }
+        Collections.sort(files, (a, b) -> a.name.compareToIgnoreCase(b.name));
+        postSuccess(cb, files);
     }
 
     public void getFolderFiles(String repo, String folderPath, Callback<List<ContentItem>> cb) {
