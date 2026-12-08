@@ -76,19 +76,14 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Calendar;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.TimeZone;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -103,7 +98,8 @@ public class MainActivity extends AppCompatActivity {
 
     private DrawerLayout drawerLayout;
     private TextView tvHeader, tvShareInfo, tvTreeTitle, tvBuildStatus;
-    private EditText etSearchRepo;
+    private EditText etSearchRepo, etSearchRepoFiles;
+    private Button btnSearchFiles;
     private Button btnMenu, btnNotify, btnTheme, btnDownloadZip, btnSelfUpdate, btnRefresh, btnToken, btnBack, btnPickFile, btnCreate, btnAllRepos;
     private Button btnUploadShared, btnCancelShare;
     private LinearLayout shareBanner, layoutBuildStatus;
@@ -122,7 +118,9 @@ public class MainActivity extends AppCompatActivity {
     private int nextNotificationId = 200;
 
     private final List<GitHubApi.RepoItem> allRepos = new ArrayList<>();
+    private final List<GitHubApi.ContentItem> allRepoFiles = new ArrayList<>();
     private final List<RowData> rows = new ArrayList<>();
+    private boolean fileSearchActive = false;
     private SimpleAdapter adapter;
 
     private final List<String> allRepoFolders = new ArrayList<>();
@@ -149,16 +147,15 @@ public class MainActivity extends AppCompatActivity {
             });
 
     static class RowData {
-        String badge, title, subtitle, trailing, type, path, sha;
+        String badge, title, subtitle, type, path, sha;
         int badgeColor;
         boolean pinned;
 
-        RowData(String badge, int badgeColor, String title, String subtitle, String trailing, String type, String path, String sha, boolean pinned) {
+        RowData(String badge, int badgeColor, String title, String subtitle, String type, String path, String sha, boolean pinned) {
             this.badge = badge;
             this.badgeColor = badgeColor;
             this.title = title;
             this.subtitle = subtitle;
-            this.trailing = trailing;
             this.type = type;
             this.path = path;
             this.sha = sha;
@@ -199,6 +196,8 @@ public class MainActivity extends AppCompatActivity {
         tvTreeTitle = findViewById(R.id.tvTreeTitle);
         tvBuildStatus = findViewById(R.id.tvBuildStatus);
         etSearchRepo = findViewById(R.id.etSearchRepo);
+        etSearchRepoFiles = findViewById(R.id.etSearchRepoFiles);
+        btnSearchFiles = findViewById(R.id.btnSearchFiles);
         btnMenu = findViewById(R.id.btnMenu);
         btnNotify = findViewById(R.id.btnNotify);
         btnTheme = findViewById(R.id.btnTheme);
@@ -273,6 +272,22 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
+        if (btnSearchFiles != null) {
+            btnSearchFiles.setOnClickListener(v -> toggleFileSearchBar());
+        }
+
+        if (etSearchRepoFiles != null) {
+            etSearchRepoFiles.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    if (currentRepo != null && fileSearchActive) {
+                        handleFileSearchQuery(s.toString());
+                    }
+                }
+                @Override public void afterTextChanged(Editable s) {}
+            });
+        }
+
         etSearchRepo.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -328,31 +343,6 @@ public class MainActivity extends AppCompatActivity {
             if (notifyOnBuildDone) {
                 scheduleBuildCheck(1000);
             }
-        }
-    }
-
-    private String formatSmartDateTime(String isoDate) {
-        if (isoDate == null || isoDate.trim().isEmpty()) return "";
-        try {
-            SimpleDateFormat parser = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
-            parser.setTimeZone(TimeZone.getTimeZone("UTC"));
-            Date date = parser.parse(isoDate);
-            if (date == null) return "";
-
-            Calendar itemCal = Calendar.getInstance();
-            itemCal.setTime(date);
-
-            Calendar nowCal = Calendar.getInstance();
-            boolean isToday = itemCal.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR)
-                    && itemCal.get(Calendar.DAY_OF_YEAR) == nowCal.get(Calendar.DAY_OF_YEAR);
-
-            SimpleDateFormat outFmt = new SimpleDateFormat(
-                    isToday ? "HH:mm" : "dd.MM HH:mm",
-                    Locale.getDefault()
-            );
-            return outFmt.format(date);
-        } catch (Exception e) {
-            return "";
         }
     }
 
@@ -1313,6 +1303,8 @@ public class MainActivity extends AppCompatActivity {
         saveScrollPosition();
         exitSelectionMode();
         currentRepo = repo;
+        allRepoFiles.clear();
+        fileSearchActive = false;
         watchedRunId = -1L;
         tvTreeTitle.setText(repo);
         loadContents(repo, "");
@@ -2406,6 +2398,8 @@ public class MainActivity extends AppCompatActivity {
         exitSelectionMode();
         currentRepo = null;
         currentPath = "";
+        allRepoFiles.clear();
+        fileSearchActive = false;
         prefs.saveLastRepo("");
         allRepoFolders.clear();
         visibleTreeFolders.clear();
@@ -2446,8 +2440,7 @@ public class MainActivity extends AppCompatActivity {
             int color = isPin ? Color.parseColor("#D97706")
                     : (r.isPrivate ? Color.parseColor("#6366F1") : Color.parseColor("#2563EB"));
             String sub = (isPin ? "Закреплён • " : "") + "ветка: " + r.defaultBranch;
-            String timeText = formatSmartDateTime(r.updatedAt);
-            RowData row = new RowData(badge, color, r.fullName, sub, timeText, "repo", r.fullName, "", isPin);
+            RowData row = new RowData(badge, color, r.fullName, sub, "repo", r.fullName, "", isPin);
             if (isPin) pinnedRows.add(row);
             else normalRows.add(row);
         }
@@ -2455,6 +2448,119 @@ public class MainActivity extends AppCompatActivity {
         rows.clear();
         rows.addAll(pinnedRows);
         rows.addAll(normalRows);
+        adapter.notifyDataSetChanged();
+    }
+
+    private void toggleFileSearchBar() {
+        if (currentRepo == null || etSearchRepoFiles == null) return;
+        if (!fileSearchActive) {
+            fileSearchActive = true;
+            etSearchRepoFiles.setVisibility(View.VISIBLE);
+            etSearchRepoFiles.setText("");
+            etSearchRepoFiles.requestFocus();
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showSoftInput(etSearchRepoFiles, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            }
+            if (allRepoFiles.isEmpty()) {
+                fetchAllRepoFilesForSearch();
+            } else {
+                renderFilteredRepoFiles("");
+            }
+        } else {
+            closeFileSearchBar(true);
+        }
+    }
+
+    private void closeFileSearchBar(boolean reloadFolder) {
+        boolean wasActive = fileSearchActive;
+        fileSearchActive = false;
+        if (etSearchRepoFiles != null) {
+            etSearchRepoFiles.setText("");
+            etSearchRepoFiles.setVisibility(View.GONE);
+            etSearchRepoFiles.clearFocus();
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(etSearchRepoFiles.getWindowToken(), 0);
+            }
+        }
+        if (wasActive && reloadFolder && currentRepo != null) {
+            loadContents(currentRepo, currentPath);
+        }
+    }
+
+    private String getCurrentRepoBranch() {
+        if (currentRepo == null) return "main";
+        for (GitHubApi.RepoItem r : allRepos) {
+            if (currentRepo.equals(r.fullName) && r.defaultBranch != null && !r.defaultBranch.isEmpty()) {
+                return r.defaultBranch;
+            }
+        }
+        return "main";
+    }
+
+    private void fetchAllRepoFilesForSearch() {
+        if (api == null || currentRepo == null) return;
+        setLoading(true);
+        final String targetRepo = currentRepo;
+        api.searchRepoFiles(targetRepo, getCurrentRepoBranch(), new GitHubApi.Callback<List<GitHubApi.ContentItem>>() {
+            @Override
+            public void onSuccess(List<GitHubApi.ContentItem> files) {
+                setLoading(false);
+                if (!targetRepo.equals(currentRepo)) return;
+                allRepoFiles.clear();
+                allRepoFiles.addAll(files);
+                if (fileSearchActive && etSearchRepoFiles != null) {
+                    renderFilteredRepoFiles(etSearchRepoFiles.getText().toString());
+                }
+            }
+
+            @Override
+            public void onError(String error) {
+                setLoading(false);
+                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void handleFileSearchQuery(String rawQuery) {
+        if (currentRepo == null) return;
+        String query = rawQuery == null ? "" : rawQuery.trim();
+        if (query.length() < 2) {
+            rows.clear();
+            adapter.notifyDataSetChanged();
+            return;
+        }
+        if (allRepoFiles.isEmpty()) {
+            fetchAllRepoFilesForSearch();
+            return;
+        }
+        renderFilteredRepoFiles(query);
+    }
+
+    private void renderFilteredRepoFiles(String rawQuery) {
+        String query = rawQuery == null ? "" : rawQuery.trim().toLowerCase();
+        if (query.length() < 2) {
+            rows.clear();
+            adapter.notifyDataSetChanged();
+            return;
+        }
+
+        rows.clear();
+        for (GitHubApi.ContentItem c : allRepoFiles) {
+            String lowerName = c.name.toLowerCase();
+            String lowerPath = c.path.toLowerCase();
+            if (lowerName.contains(query) || lowerPath.contains(query)) {
+                String badge = getFileBadge(c.name);
+                int color = getFileBadgeColor(c.name);
+                String sub = c.path.contains("/")
+                        ? (c.path.substring(0, c.path.lastIndexOf('/')) + " • " + formatSize(c.size))
+                        : ("корень • " + formatSize(c.size));
+                rows.add(new RowData(badge, color, c.name, sub, "", "file", c.path, c.sha, false));
+            }
+        }
         adapter.notifyDataSetChanged();
     }
 
@@ -2480,10 +2586,24 @@ public class MainActivity extends AppCompatActivity {
                     String sub = isDir ? "папка" : formatSize(c.size);
                     String badge = isDir ? "DIR" : getFileBadge(c.name);
                     int color = isDir ? Color.parseColor("#475569") : getFileBadgeColor(c.name);
-                    rows.add(new RowData(badge, color, c.name, sub, "", c.type, c.path, c.sha, false));
+                    rows.add(new RowData(badge, color, c.name, sub, c.type, c.path, c.sha, false));
                 }
                 adapter.notifyDataSetChanged();
                 restoreScrollPosition();
+                if (path.isEmpty() && api != null && currentRepo != null) {
+                    api.searchRepoFiles(currentRepo, getCurrentRepoBranch(), new GitHubApi.Callback<List<GitHubApi.ContentItem>>() {
+                        @Override
+                        public void onSuccess(List<GitHubApi.ContentItem> files) {
+                            if (repo.equals(currentRepo)) {
+                                allRepoFiles.clear();
+                                allRepoFiles.addAll(files);
+                            }
+                        }
+
+                        @Override
+                        public void onError(String error) {}
+                    });
+                }
             }
 
             @Override
@@ -2545,6 +2665,10 @@ public class MainActivity extends AppCompatActivity {
             btnCreate.setText(inRepo ? "+ Создать" : "+ Репозиторий");
         }
         etSearchRepo.setVisibility(inRepo ? View.GONE : View.VISIBLE);
+        if (btnSearchFiles != null) btnSearchFiles.setVisibility(inRepo ? View.VISIBLE : View.GONE);
+        if (etSearchRepoFiles != null) {
+            etSearchRepoFiles.setVisibility((inRepo && fileSearchActive) ? View.VISIBLE : View.GONE);
+        }
         btnMenu.setVisibility(inRepo ? View.VISIBLE : View.GONE);
         if (btnNotify != null) btnNotify.setVisibility(View.VISIBLE);
         if (btnDownloadZip != null) btnDownloadZip.setVisibility(inRepo ? View.VISIBLE : View.GONE);
@@ -2585,13 +2709,12 @@ public class MainActivity extends AppCompatActivity {
 
     class SimpleAdapter extends RecyclerView.Adapter<SimpleAdapter.VH> {
         class VH extends RecyclerView.ViewHolder {
-            TextView tvIcon, tvTitle, tvSubtitle, tvTrailing;
+            TextView tvIcon, tvTitle, tvSubtitle;
             VH(View v) {
                 super(v);
                 tvIcon = v.findViewById(R.id.tvIcon);
                 tvTitle = v.findViewById(R.id.tvTitle);
                 tvSubtitle = v.findViewById(R.id.tvSubtitle);
-                tvTrailing = v.findViewById(R.id.tvTrailing);
             }
         }
 
@@ -2615,15 +2738,6 @@ public class MainActivity extends AppCompatActivity {
             h.tvTitle.setText(item.title);
             h.tvSubtitle.setText(item.subtitle);
             h.tvSubtitle.setVisibility(View.VISIBLE);
-
-            if (h.tvTrailing != null) {
-                if (item.trailing != null && !item.trailing.isEmpty()) {
-                    h.tvTrailing.setText(item.trailing);
-                    h.tvTrailing.setVisibility(View.VISIBLE);
-                } else {
-                    h.tvTrailing.setVisibility(View.GONE);
-                }
-            }
 
             if (h.itemView.getBackground() != null) {
                 GradientDrawable cardBg = (GradientDrawable) h.itemView.getBackground().mutate();
