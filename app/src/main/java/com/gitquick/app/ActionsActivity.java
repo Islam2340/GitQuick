@@ -7,6 +7,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -15,11 +16,16 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -32,6 +38,8 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+
+import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -63,6 +71,8 @@ public class ActionsActivity extends AppCompatActivity {
     private RecyclerView recyclerView;
 
     private final List<GitHubApi.WorkflowRun> runs = new ArrayList<>();
+    private final List<GitHubApi.WorkflowItem> workflows = new ArrayList<>();
+    private final List<GitHubApi.BranchItem> branches = new ArrayList<>();
     private RunsAdapter adapter;
 
     private ObjectAnimator pulseAnimator;
@@ -114,11 +124,12 @@ public class ActionsActivity extends AppCompatActivity {
                 confirmCancelRun(active);
             }
         });
-        btnRunWorkflow.setOnClickListener(v -> triggerLatestWorkflow());
+        btnRunWorkflow.setOnClickListener(v -> openManualWorkflowDialog());
         btnRefreshActions.setOnClickListener(v -> loadRuns(false));
 
         setupPulseAnimation();
         loadRuns(false);
+        prefetchWorkflowsAndBranches();
     }
 
     @Override
@@ -140,6 +151,325 @@ public class ActionsActivity extends AppCompatActivity {
     protected void onDestroy() {
         stopAutoPollAndAnimation();
         super.onDestroy();
+    }
+
+    private void prefetchWorkflowsAndBranches() {
+        if (api == null || repo == null || repo.isEmpty()) return;
+        api.getWorkflows(repo, new GitHubApi.Callback<List<GitHubApi.WorkflowItem>>() {
+            @Override
+            public void onSuccess(List<GitHubApi.WorkflowItem> list) {
+                workflows.clear();
+                workflows.addAll(list);
+            }
+
+            @Override
+            public void onError(String error) {}
+        });
+        api.getBranches(repo, new GitHubApi.Callback<List<GitHubApi.BranchItem>>() {
+            @Override
+            public void onSuccess(List<GitHubApi.BranchItem> list) {
+                branches.clear();
+                branches.addAll(list);
+            }
+
+            @Override
+            public void onError(String error) {}
+        });
+    }
+
+    private void openManualWorkflowDialog() {
+        if (api == null || repo == null || repo.isEmpty()) return;
+
+        if (workflows.isEmpty() || branches.isEmpty()) {
+            progressBar.setVisibility(View.VISIBLE);
+            api.getWorkflows(repo, new GitHubApi.Callback<List<GitHubApi.WorkflowItem>>() {
+                @Override
+                public void onSuccess(List<GitHubApi.WorkflowItem> wfList) {
+                    workflows.clear();
+                    workflows.addAll(wfList);
+                    api.getBranches(repo, new GitHubApi.Callback<List<GitHubApi.BranchItem>>() {
+                        @Override
+                        public void onSuccess(List<GitHubApi.BranchItem> brList) {
+                            progressBar.setVisibility(View.GONE);
+                            branches.clear();
+                            branches.addAll(brList);
+                            showWorkflowDispatchDialog();
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            progressBar.setVisibility(View.GONE);
+                            showWorkflowDispatchDialog();
+                        }
+                    });
+                }
+
+                @Override
+                public void onError(String error) {
+                    progressBar.setVisibility(View.GONE);
+                    Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                }
+            });
+            return;
+        }
+
+        showWorkflowDispatchDialog();
+    }
+
+    private void showWorkflowDispatchDialog() {
+        List<GitHubApi.WorkflowItem> selectableWorkflows = new ArrayList<>();
+        for (GitHubApi.WorkflowItem wf : workflows) {
+            if ("active".equalsIgnoreCase(wf.state)) {
+                selectableWorkflows.add(wf);
+            }
+        }
+        if (selectableWorkflows.isEmpty()) {
+            selectableWorkflows.addAll(workflows);
+        }
+
+        if (selectableWorkflows.isEmpty() && !runs.isEmpty() && runs.get(0).workflowId != 0L) {
+            selectableWorkflows.add(new GitHubApi.WorkflowItem(
+                    runs.get(0).workflowId,
+                    runs.get(0).name,
+                    "",
+                    "active"
+            ));
+        }
+
+        if (selectableWorkflows.isEmpty()) {
+            Toast.makeText(this, "В репозитории не найдены workflow (.github/workflows/*.yml)", Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        List<String> branchNames = new ArrayList<>();
+        for (GitHubApi.BranchItem b : branches) {
+            if (!branchNames.contains(b.name)) {
+                branchNames.add(b.name);
+            }
+        }
+        if (!runs.isEmpty() && runs.get(0).headBranch != null && !runs.get(0).headBranch.isEmpty()
+                && !branchNames.contains(runs.get(0).headBranch)) {
+            branchNames.add(0, runs.get(0).headBranch);
+        }
+        if (!branchNames.contains("main")) {
+            branchNames.add("main");
+        }
+
+        int defaultWfIdx = 0;
+        if (!runs.isEmpty() && runs.get(0).workflowId != 0L) {
+            for (int i = 0; i < selectableWorkflows.size(); i++) {
+                if (selectableWorkflows.get(i).id == runs.get(0).workflowId) {
+                    defaultWfIdx = i;
+                    break;
+                }
+            }
+        }
+
+        final int[] selectedWfIndex = {defaultWfIdx};
+        final String[] selectedBranch = {branchNames.get(0)};
+
+        float d = getResources().getDisplayMetrics().density;
+        int pad = (int) (16 * d);
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(pad, (int) (10 * d), pad, (int) (4 * d));
+
+        TextView tvWfLabel = new TextView(this);
+        tvWfLabel.setText("Выберите workflow");
+        tvWfLabel.setTextSize(12f);
+        tvWfLabel.setTextColor(getColor(R.color.text_secondary));
+        tvWfLabel.setPadding(0, 0, 0, (int) (6 * d));
+        container.addView(tvWfLabel);
+
+        final List<LinearLayout> wfCards = new ArrayList<>();
+        final List<TextView> wfChecks = new ArrayList<>();
+
+        for (int i = 0; i < selectableWorkflows.size(); i++) {
+            final int idx = i;
+            GitHubApi.WorkflowItem wf = selectableWorkflows.get(i);
+            boolean active = (i == selectedWfIndex[0]);
+
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setPadding((int) (12 * d), (int) (10 * d), (int) (12 * d), (int) (10 * d));
+
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.setMargins(0, 0, 0, (int) (8 * d));
+            card.setLayoutParams(clp);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(10 * d);
+            bg.setColor(active ? getColor(R.color.pill_build_bg) : getColor(R.color.bg_card));
+            bg.setStroke((int) ((active ? 1.5f : 1f) * d),
+                    active ? Color.parseColor("#3B82F6") : getColor(R.color.bg_card_stroke));
+            card.setBackground(bg);
+
+            TextView check = new TextView(this);
+            check.setText(active ? "✓" : "○");
+            check.setTextSize(14f);
+            check.setTypeface(Typeface.DEFAULT_BOLD);
+            check.setTextColor(active ? Color.parseColor("#60A5FA") : getColor(R.color.text_secondary));
+            LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
+                    (int) (24 * d), ViewGroup.LayoutParams.WRAP_CONTENT);
+            check.setLayoutParams(chLp);
+
+            LinearLayout textCol = new LinearLayout(this);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+            textCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView tvName = new TextView(this);
+            tvName.setText(wf.name);
+            tvName.setTextSize(14f);
+            tvName.setTypeface(Typeface.DEFAULT_BOLD);
+            tvName.setTextColor(getColor(R.color.text_primary));
+            tvName.setSingleLine(true);
+            tvName.setEllipsize(TextUtils.TruncateAt.END);
+
+            TextView tvSub = new TextView(this);
+            tvSub.setText(wf.path.isEmpty() ? ("ID: " + wf.id) : wf.path);
+            tvSub.setTextSize(11f);
+            tvSub.setTextColor(getColor(R.color.text_secondary));
+            tvSub.setSingleLine(true);
+            tvSub.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+
+            textCol.addView(tvName);
+            textCol.addView(tvSub);
+
+            card.addView(check);
+            card.addView(textCol);
+
+            wfCards.add(card);
+            wfChecks.add(check);
+
+            card.setOnClickListener(v -> {
+                selectedWfIndex[0] = idx;
+                for (int k = 0; k < wfCards.size(); k++) {
+                    boolean isSel = (k == idx);
+                    GradientDrawable kBg = new GradientDrawable();
+                    kBg.setCornerRadius(10 * d);
+                    kBg.setColor(isSel ? getColor(R.color.pill_build_bg) : getColor(R.color.bg_card));
+                    kBg.setStroke((int) ((isSel ? 1.5f : 1f) * d),
+                            isSel ? Color.parseColor("#3B82F6") : getColor(R.color.bg_card_stroke));
+                    wfCards.get(k).setBackground(kBg);
+                    wfChecks.get(k).setText(isSel ? "✓" : "○");
+                    wfChecks.get(k).setTextColor(isSel ? Color.parseColor("#60A5FA") : getColor(R.color.text_secondary));
+                }
+            });
+
+            container.addView(card);
+        }
+
+        TextView tvBranchLabel = new TextView(this);
+        tvBranchLabel.setText("Ветка (Ref)");
+        tvBranchLabel.setTextSize(12f);
+        tvBranchLabel.setTextColor(getColor(R.color.text_secondary));
+        tvBranchLabel.setPadding(0, (int) (4 * d), 0, (int) (6 * d));
+        container.addView(tvBranchLabel);
+
+        HorizontalScrollView hsvBranches = new HorizontalScrollView(this);
+        hsvBranches.setHorizontalScrollBarEnabled(false);
+        LinearLayout branchRow = new LinearLayout(this);
+        branchRow.setOrientation(LinearLayout.HORIZONTAL);
+        hsvBranches.addView(branchRow);
+
+        final List<TextView> branchChips = new ArrayList<>();
+        for (int i = 0; i < branchNames.size(); i++) {
+            final String br = branchNames.get(i);
+            boolean isSel = br.equals(selectedBranch[0]);
+
+            TextView chip = new TextView(this);
+            chip.setText((isSel ? "✓ " : "") + br);
+            chip.setTextSize(12f);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setSingleLine(true);
+            chip.setPadding((int) (12 * d), (int) (7 * d), (int) (12 * d), (int) (7 * d));
+
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            chipLp.setMarginEnd((int) (8 * d));
+            chip.setLayoutParams(chipLp);
+
+            GradientDrawable chipBg = new GradientDrawable();
+            chipBg.setCornerRadius(16 * d);
+            chipBg.setColor(isSel ? Color.parseColor("#2563EB") : getColor(R.color.bg_card));
+            chipBg.setStroke((int) (1 * d), isSel ? Color.parseColor("#3B82F6") : getColor(R.color.bg_card_stroke));
+            chip.setBackground(chipBg);
+            chip.setTextColor(isSel ? Color.WHITE : getColor(R.color.text_primary));
+
+            chip.setOnClickListener(v -> {
+                selectedBranch[0] = br;
+                for (int k = 0; k < branchChips.size(); k++) {
+                    String bName = branchNames.get(k);
+                    boolean activeChip = bName.equals(selectedBranch[0]);
+                    TextView ch = branchChips.get(k);
+                    ch.setText((activeChip ? "✓ " : "") + bName);
+                    GradientDrawable chBg = new GradientDrawable();
+                    chBg.setCornerRadius(16 * d);
+                    chBg.setColor(activeChip ? Color.parseColor("#2563EB") : getColor(R.color.bg_card));
+                    chBg.setStroke((int) (1 * d), activeChip ? Color.parseColor("#3B82F6") : getColor(R.color.bg_card_stroke));
+                    ch.setBackground(chBg);
+                    ch.setTextColor(activeChip ? Color.WHITE : getColor(R.color.text_primary));
+                }
+            });
+
+            branchChips.add(chip);
+            branchRow.addView(chip);
+        }
+        container.addView(hsvBranches);
+
+        TextView tvInputsLabel = new TextView(this);
+        tvInputsLabel.setText("Inputs JSON (необязательно)");
+        tvInputsLabel.setTextSize(12f);
+        tvInputsLabel.setTextColor(getColor(R.color.text_secondary));
+        tvInputsLabel.setPadding(0, (int) (10 * d), 0, (int) (4 * d));
+        container.addView(tvInputsLabel);
+
+        EditText etInputs = new EditText(this);
+        etInputs.setHint("Например: {"tag":"audio-latest"}");
+        etInputs.setTextSize(12f);
+        etInputs.setSingleLine(true);
+        container.addView(etInputs);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Запуск workflow вручную")
+                .setView(container)
+                .setPositiveButton("Запустить", (d1, w) -> {
+                    GitHubApi.WorkflowItem chosenWf = selectableWorkflows.get(selectedWfIndex[0]);
+                    String ref = selectedBranch[0];
+                    JSONObject inputsObj = null;
+                    String rawInputs = etInputs.getText().toString().trim();
+                    if (!rawInputs.isEmpty()) {
+                        try {
+                            inputsObj = new JSONObject(rawInputs);
+                        } catch (Exception e) {
+                            Toast.makeText(this, "Некорректный JSON в inputs", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                    }
+
+                    progressBar.setVisibility(View.VISIBLE);
+                    api.triggerWorkflowDispatchWithInputs(repo, chosenWf.id, ref, inputsObj, new GitHubApi.Callback<Void>() {
+                        @Override
+                        public void onSuccess(Void result) {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this,
+                                    "Запущен: " + chosenWf.name + " (" + ref + ")",
+                                    Toast.LENGTH_SHORT).show();
+                            pollHandler.postDelayed(() -> loadRuns(true), 2000L);
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     private String formatSmartDateTime(String isoDate) {
@@ -249,38 +579,6 @@ public class ActionsActivity extends AppCompatActivity {
                 Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
             }
         });
-    }
-
-    private void triggerLatestWorkflow() {
-        if (runs.isEmpty() || runs.get(0).workflowId == 0L) {
-            Toast.makeText(this, "Сначала должен быть хотя бы один запуск workflow", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        GitHubApi.WorkflowRun latest = runs.get(0);
-        String branch = (latest.headBranch == null || latest.headBranch.isEmpty()) ? "main" : latest.headBranch;
-
-        new AlertDialog.Builder(this)
-                .setTitle("Запустить сборку?")
-                .setMessage("Workflow: " + latest.name + "\nВетка: " + branch)
-                .setPositiveButton("Запустить", (d, w) -> {
-                    progressBar.setVisibility(View.VISIBLE);
-                    api.triggerWorkflowDispatch(repo, latest.workflowId, branch, new GitHubApi.Callback<Void>() {
-                        @Override
-                        public void onSuccess(Void result) {
-                            progressBar.setVisibility(View.GONE);
-                            Toast.makeText(ActionsActivity.this, "Сборка поставлена в очередь", Toast.LENGTH_SHORT).show();
-                            pollHandler.postDelayed(() -> loadRuns(true), 2000L);
-                        }
-
-                        @Override
-                        public void onError(String error) {
-                            progressBar.setVisibility(View.GONE);
-                            Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
-                        }
-                    });
-                })
-                .setNegativeButton("Отмена", null)
-                .show();
     }
 
     private void setupPulseAnimation() {
