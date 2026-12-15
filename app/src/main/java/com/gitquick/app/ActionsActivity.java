@@ -428,7 +428,7 @@ public class ActionsActivity extends AppCompatActivity {
         container.addView(tvInputsLabel);
 
         EditText etInputs = new EditText(this);
-        etInputs.setHint("Например: {"tag":"audio-latest"}");
+        etInputs.setHint("Например: {\"tag\":\"audio-latest\"}");
         etInputs.setTextSize(12f);
         etInputs.setSingleLine(true);
         container.addView(etInputs);
