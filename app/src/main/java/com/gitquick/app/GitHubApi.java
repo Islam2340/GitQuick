@@ -14,7 +14,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
@@ -102,6 +101,30 @@ public class GitHubApi {
             this.commitMsg = commitMsg;
             this.headBranch = headBranch;
             this.createdAt = createdAt;
+        }
+    }
+
+    public static class WorkflowItem {
+        public final long id;
+        public final String name;
+        public final String path;
+        public final String state;
+
+        public WorkflowItem(long id, String name, String path, String state) {
+            this.id = id;
+            this.name = name;
+            this.path = path;
+            this.state = state;
+        }
+    }
+
+    public static class BranchItem {
+        public final String name;
+        public final boolean isProtected;
+
+        public BranchItem(String name, boolean isProtected) {
+            this.name = name;
+            this.isProtected = isProtected;
         }
     }
 
@@ -499,6 +522,7 @@ public class GitHubApi {
         }).start();
     }
 
+
     public void searchRepoFiles(String repo, String branch, Callback<List<ContentItem>> cb) {
         new Thread(() -> {
             try {
@@ -709,6 +733,96 @@ public class GitHubApi {
         }).start();
     }
 
+    public void getWorkflows(String repo, Callback<List<WorkflowItem>> cb) {
+        new Thread(() -> {
+            try {
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/actions/workflows?per_page=50").build();
+                try (Response resp = client.newCall(req).execute()) {
+                    String body = resp.body() != null ? resp.body().string() : "";
+                    if (!resp.isSuccessful()) {
+                        postError(cb, "Ошибка загрузки workflow (" + resp.code() + ")");
+                        return;
+                    }
+                    JSONObject obj = new JSONObject(body);
+                    JSONArray arr = obj.optJSONArray("workflows");
+                    List<WorkflowItem> list = new ArrayList<>();
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject o = arr.getJSONObject(i);
+                            list.add(new WorkflowItem(
+                                    o.getLong("id"),
+                                    o.optString("name", "Workflow"),
+                                    o.optString("path", ""),
+                                    o.optString("state", "active")
+                            ));
+                        }
+                    }
+                    postSuccess(cb, list);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void getBranches(String repo, Callback<List<BranchItem>> cb) {
+        new Thread(() -> {
+            try {
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/branches?per_page=100").build();
+                try (Response resp = client.newCall(req).execute()) {
+                    String body = resp.body() != null ? resp.body().string() : "";
+                    if (!resp.isSuccessful()) {
+                        postError(cb, "Ошибка загрузки веток (" + resp.code() + ")");
+                        return;
+                    }
+                    JSONArray arr = new JSONArray(body);
+                    List<BranchItem> list = new ArrayList<>();
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.getJSONObject(i);
+                        list.add(new BranchItem(
+                                o.getString("name"),
+                                o.optBoolean("protected", false)
+                        ));
+                    }
+                    postSuccess(cb, list);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void triggerWorkflowDispatchWithInputs(String repo, long workflowId, String ref, JSONObject inputs, Callback<Void> cb) {
+        new Thread(() -> {
+            try {
+                JSONObject json = new JSONObject();
+                json.put("ref", ref);
+                if (inputs != null && inputs.length() > 0) {
+                    json.put("inputs", inputs);
+                }
+
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/actions/workflows/" + workflowId + "/dispatches")
+                        .post(RequestBody.create(json.toString(), JSON_TYPE))
+                        .build();
+                try (Response resp = client.newCall(req).execute()) {
+                    if (!resp.isSuccessful() && resp.code() != 204) {
+                        String msg = "Ошибка запуска workflow (" + resp.code() + ")";
+                        try {
+                            String errBody = resp.body() != null ? resp.body().string() : "";
+                            JSONObject errJson = new JSONObject(errBody);
+                            if (errJson.has("message")) msg += ": " + errJson.getString("message");
+                        } catch (Exception ignored) {}
+                        postError(cb, msg);
+                        return;
+                    }
+                    postSuccess(cb, null);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
     public void triggerWorkflowDispatch(String repo, long workflowId, String ref, Callback<Void> cb) {
         new Thread(() -> {
             try {
@@ -765,62 +879,13 @@ public class GitHubApi {
                         return;
                     }
                     String fullLog = logResp.body().string();
-                    String smartSummary = extractRelevantErrors(fullLog);
-                    String tail = fullLog.length() > 12000
-                            ? fullLog.substring(fullLog.length() - 12000)
-                            : fullLog;
-
-                    String combined = "Job: " + failedJobName + "\n\n"
-                            + (smartSummary.isEmpty() ? "" : "=== ОШИБКИ ===\n" + smartSummary + "\n\n=== ХВОСТ ЛОГА ===\n")
-                            + tail;
-                    if (combined.length() > 16000) {
-                        combined = combined.substring(combined.length() - 16000);
-                    }
-                    postSuccess(cb, combined);
+                    String tail = fullLog.length() > 4000 ? fullLog.substring(fullLog.length() - 4000) : fullLog;
+                    postSuccess(cb, "Job: " + failedJobName + "\n\n" + tail);
                 }
             } catch (Exception e) {
                 postError(cb, "Ошибка чтения лога: " + e.getMessage());
             }
         }).start();
-    }
-
-    private String extractRelevantErrors(String fullLog) {
-        if (fullLog == null || fullLog.isEmpty()) return "";
-        String[] lines = fullLog.split("\\R");
-        boolean[] mark = new boolean[lines.length];
-
-        for (int i = 0; i < lines.length; i++) {
-            String l = lines[i];
-            String lower = l.toLowerCase(Locale.ROOT);
-            boolean hit = l.contains("error:")
-                    || l.contains("FAILURE:")
-                    || l.contains("Execution failed")
-                    || lower.contains("cannot find symbol")
-                    || lower.contains("does not exist")
-                    || lower.contains("unreported exception")
-                    || lower.contains("incompatible types")
-                    || lower.contains("aapt2")
-                    || lower.contains("failed:");
-
-            if (hit) {
-                int from = Math.max(0, i - 1);
-                int to = Math.min(lines.length - 1, i + 4);
-                for (int k = from; k <= to; k++) {
-                    mark[k] = true;
-                }
-            }
-        }
-
-        StringBuilder sb = new StringBuilder();
-        int count = 0;
-        for (int i = 0; i < lines.length; i++) {
-            if (!mark[i]) continue;
-            String clean = lines[i].replaceFirst("^\\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z\\s*", "");
-            sb.append(clean).append('\n');
-            count++;
-            if (count >= 90 || sb.length() > 6000) break;
-        }
-        return sb.toString().trim();
     }
 
     public void getArtifacts(String repo, long runId, Callback<List<ArtifactItem>> cb) {
