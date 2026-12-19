@@ -128,6 +128,20 @@ public class GitHubApi {
         }
     }
 
+    public static class PagesInfo {
+        public final boolean enabled;
+        public final String htmlUrl;
+        public final String branch;
+        public final String path;
+
+        public PagesInfo(boolean enabled, String htmlUrl, String branch, String path) {
+            this.enabled = enabled;
+            this.htmlUrl = htmlUrl;
+            this.branch = branch;
+            this.path = path;
+        }
+    }
+
     public static class ArtifactItem {
         public final long id;
         public final String name;
@@ -884,6 +898,90 @@ public class GitHubApi {
                 }
             } catch (Exception e) {
                 postError(cb, "Ошибка чтения лога: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void getPagesInfo(String repo, Callback<PagesInfo> cb) {
+        new Thread(() -> {
+            try {
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/pages").build();
+                try (Response resp = client.newCall(req).execute()) {
+                    if (resp.code() == 404) {
+                        postSuccess(cb, new PagesInfo(false, "", "", ""));
+                        return;
+                    }
+                    String body = resp.body() != null ? resp.body().string() : "";
+                    if (!resp.isSuccessful()) {
+                        postError(cb, "Ошибка проверки GitHub Pages (" + resp.code() + ")");
+                        return;
+                    }
+                    JSONObject obj = new JSONObject(body);
+                    String url = obj.optString("html_url", "");
+                    String br = "";
+                    String p = "/";
+                    if (obj.has("source") && !obj.isNull("source")) {
+                        JSONObject src = obj.getJSONObject("source");
+                        br = src.optString("branch", "");
+                        p = src.optString("path", "/");
+                    }
+                    postSuccess(cb, new PagesInfo(true, url, br, p));
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void enablePages(String repo, String branch, String path, Callback<PagesInfo> cb) {
+        new Thread(() -> {
+            try {
+                String targetBranch = (branch == null || branch.trim().isEmpty()) ? "main" : branch.trim();
+                String targetPath = (path == null || path.trim().isEmpty()) ? "/" : path.trim();
+
+                JSONObject source = new JSONObject();
+                source.put("branch", targetBranch);
+                source.put("path", targetPath);
+
+                JSONObject json = new JSONObject();
+                json.put("source", source);
+
+                RequestBody body = RequestBody.create(json.toString(), JSON_TYPE);
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/pages")
+                        .post(body)
+                        .build();
+
+                try (Response resp = client.newCall(req).execute()) {
+                    String respStr = resp.body() != null ? resp.body().string() : "";
+                    if (resp.code() == 409) {
+                        // Already enabled -> update source via PUT
+                        Request putReq = authRequest(BASE_URL + "/repos/" + repo + "/pages")
+                                .put(RequestBody.create(json.toString(), JSON_TYPE))
+                                .build();
+                        try (Response putResp = client.newCall(putReq).execute()) {
+                            if (!putResp.isSuccessful() && putResp.code() != 204) {
+                                postError(cb, "Ошибка обновления Pages (" + putResp.code() + ")");
+                                return;
+                            }
+                        }
+                        getPagesInfo(repo, cb);
+                        return;
+                    }
+                    if (!resp.isSuccessful() && resp.code() != 201) {
+                        String msg = "Ошибка включения Pages (" + resp.code() + ")";
+                        try {
+                            JSONObject err = new JSONObject(respStr);
+                            if (err.has("message")) msg += ": " + err.getString("message");
+                        } catch (Exception ignored) {}
+                        postError(cb, msg);
+                        return;
+                    }
+                    JSONObject obj = new JSONObject(respStr);
+                    String url = obj.optString("html_url", "");
+                    postSuccess(cb, new PagesInfo(true, url, targetBranch, targetPath));
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
             }
         }).start();
     }
