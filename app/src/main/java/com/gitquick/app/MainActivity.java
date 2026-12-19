@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -481,6 +482,103 @@ public class MainActivity extends AppCompatActivity {
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
+    }
+
+
+    private void showGitHubPagesDialog(String repoFullName) {
+        if (api == null || repoFullName == null || repoFullName.isEmpty()) return;
+        String defaultBranch = "main";
+        for (GitHubApi.RepoItem r : allRepos) {
+            if (repoFullName.equals(r.fullName) && r.defaultBranch != null && !r.defaultBranch.isEmpty()) {
+                defaultBranch = r.defaultBranch;
+                break;
+            }
+        }
+        final String branchToUse = defaultBranch;
+
+        setLoading(true);
+        api.getPagesInfo(repoFullName, new GitHubApi.Callback<GitHubApi.PagesInfo>() {
+            @Override
+            public void onSuccess(GitHubApi.PagesInfo info) {
+                setLoading(false);
+                if (info.enabled && info.htmlUrl != null && !info.htmlUrl.isEmpty()) {
+                    String msg = "GitHub Pages включён!\n\n"
+                            + "Ссылка: " + info.htmlUrl + "\n"
+                            + "Ветка: " + (info.branch.isEmpty() ? branchToUse : info.branch)
+                            + " (" + (info.path.isEmpty() ? "/" : info.path) + ")";
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("GitHub Pages")
+                            .setMessage(msg)
+                            .setPositiveButton("Открыть", (d, w) -> {
+                                try {
+                                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(info.htmlUrl)));
+                                } catch (Exception e) {
+                                    Toast.makeText(MainActivity.this, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show();
+                                }
+                            })
+                            .setNeutralButton("Копировать", (d, w) -> {
+                                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                                if (cm != null) {
+                                    cm.setPrimaryClip(ClipData.newPlainText("GitHub Pages URL", info.htmlUrl));
+                                    Toast.makeText(MainActivity.this, "Ссылка скопирована", Toast.LENGTH_SHORT).show();
+                                }
+                            })
+                            .setNegativeButton("Закрыть", null)
+                            .show();
+                } else {
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("GitHub Pages")
+                            .setMessage("GitHub Pages сейчас выключен для " + repoFullName
+                                    + ".\n\nВключить публикацию из ветки «" + branchToUse + "» (корень /)?")
+                            .setPositiveButton("Включить (" + branchToUse + ")", (d, w) -> {
+                                setLoading(true);
+                                api.enablePages(repoFullName, branchToUse, "/", new GitHubApi.Callback<GitHubApi.PagesInfo>() {
+                                    @Override
+                                    public void onSuccess(GitHubApi.PagesInfo created) {
+                                        setLoading(false);
+                                        hapticLight(recyclerView);
+                                        String url = created.htmlUrl;
+                                        if (url == null || url.isEmpty()) {
+                                            Toast.makeText(MainActivity.this, "GitHub Pages включён!", Toast.LENGTH_LONG).show();
+                                            return;
+                                        }
+                                        new AlertDialog.Builder(MainActivity.this)
+                                                .setTitle("GitHub Pages включён")
+                                                .setMessage("Сайт будет доступен через 1–2 минуты:\n\n" + url)
+                                                .setPositiveButton("Открыть", (d2, w2) -> {
+                                                    try {
+                                                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                                                    } catch (Exception ignored) {}
+                                                })
+                                                .setNeutralButton("Копировать", (d2, w2) -> {
+                                                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                                                    if (cm != null) {
+                                                        cm.setPrimaryClip(ClipData.newPlainText("GitHub Pages URL", url));
+                                                        Toast.makeText(MainActivity.this, "Ссылка скопирована", Toast.LENGTH_SHORT).show();
+                                                    }
+                                                })
+                                                .setNegativeButton("Готово", null)
+                                                .show();
+                                    }
+
+                                    @Override
+                                    public void onError(String error) {
+                                        setLoading(false);
+                                        Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                                    }
+                                });
+                            })
+                            .setNegativeButton("Отмена", null)
+                            .show();
+                }
+            }
+
+            @Override
+            public void onError(String error) {
+                setLoading(false);
+                Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private boolean isImageFileName(String name) {
@@ -1920,12 +2018,13 @@ public class MainActivity extends AppCompatActivity {
 
     private void showZipOptionsDialog(Uri zipUri, String zipName, boolean fromShare) {
         List<StyledMenuItem> options = Arrays.asList(
-                new StyledMenuItem("Распаковать все файлы сюда", "ic_menu_folder_upload"),
+                new StyledMenuItem("Распаковать в корень (без верхней папки)", "ic_menu_folder_upload"),
+                new StyledMenuItem("Распаковать все файлы как есть", "ic_menu_folder_upload"),
                 new StyledMenuItem("Выбрать нужные файлы из архива", "ic_menu_select"),
-                new StyledMenuItem("Загрузить как есть (" + zipName + ")", "ic_menu_file_new")
+                new StyledMenuItem("Загрузить архивом (" + zipName + ")", "ic_menu_file_new")
         );
         showStyledMenuDialog("Архив: " + zipName, options, which -> {
-            if (which == 2) {
+            if (which == 3) {
                 List<Uri> one = new ArrayList<>();
                 one.add(zipUri);
                 uploadUriListSequentially(one, 0, fromShare);
@@ -1936,12 +2035,41 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 if (which == 0) {
+                    items = stripCommonRootFolder(items);
+                    uploadZipItemsSequentially(items, 0, fromShare);
+                } else if (which == 1) {
                     uploadZipItemsSequentially(items, 0, fromShare);
                 } else {
                     showZipFileSelectorDialog(items, fromShare);
                 }
             }
         });
+    }
+
+    private List<ZipFileItem> stripCommonRootFolder(List<ZipFileItem> items) {
+        if (items == null || items.isEmpty()) return items;
+        String commonPrefix = null;
+        for (ZipFileItem item : items) {
+            int slash = item.relativePath.indexOf('/');
+            if (slash <= 0) {
+                return items;
+            }
+            String firstDir = item.relativePath.substring(0, slash + 1);
+            if (commonPrefix == null) {
+                commonPrefix = firstDir;
+            } else if (!commonPrefix.equals(firstDir)) {
+                return items;
+            }
+        }
+        if (commonPrefix == null) return items;
+        List<ZipFileItem> stripped = new ArrayList<>();
+        for (ZipFileItem item : items) {
+            String rel = item.relativePath.substring(commonPrefix.length());
+            if (!rel.isEmpty()) {
+                stripped.add(new ZipFileItem(rel, item.bytes));
+            }
+        }
+        return stripped.isEmpty() ? items : stripped;
     }
 
     private void showZipFileSelectorDialog(List<ZipFileItem> allItems, boolean fromShare) {
@@ -2820,6 +2948,7 @@ public class MainActivity extends AppCompatActivity {
                     String dlIcon = dlMenuRes != 0 ? "ic_menu_download" : "ic_menu_folder_upload";
                     List<StyledMenuItem> repoOptions = Arrays.asList(
                             new StyledMenuItem(pinAction, "ic_menu_select"),
+                            new StyledMenuItem("GitHub Pages", "ic_menu_folder_upload"),
                             new StyledMenuItem("Переименовать", "ic_menu_rename"),
                             new StyledMenuItem("Скачать ZIP", dlIcon)
                     );
@@ -2831,8 +2960,10 @@ public class MainActivity extends AppCompatActivity {
                                     Toast.LENGTH_SHORT).show();
                             renderRepoList(etSearchRepo.getText().toString());
                         } else if (which == 1) {
-                            showRenameRepoDialog(item);
+                            showGitHubPagesDialog(item.path);
                         } else if (which == 2) {
+                            showRenameRepoDialog(item);
+                        } else if (which == 3) {
                             downloadRepoZipByName(item.path);
                         }
                     });
