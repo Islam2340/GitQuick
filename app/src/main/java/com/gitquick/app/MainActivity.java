@@ -485,6 +485,42 @@ public class MainActivity extends AppCompatActivity {
     }
 
 
+    private void copyRepoLink(String repoFullName) {
+        if (repoFullName == null || repoFullName.isEmpty()) return;
+        final String fallbackRepoUrl = "https://github.com/" + repoFullName;
+        if (api == null) {
+            copyTextToClipboard("Repo URL", fallbackRepoUrl, "Ссылка скопирована: " + fallbackRepoUrl);
+            return;
+        }
+        setLoading(true);
+        api.getPagesInfo(repoFullName, new GitHubApi.Callback<GitHubApi.PagesInfo>() {
+            @Override
+            public void onSuccess(GitHubApi.PagesInfo info) {
+                setLoading(false);
+                if (info.enabled && info.htmlUrl != null && !info.htmlUrl.isEmpty()) {
+                    copyTextToClipboard("GitHub Pages URL", info.htmlUrl, "Скопирована ссылка Pages: " + info.htmlUrl);
+                } else {
+                    copyTextToClipboard("Repo URL", fallbackRepoUrl, "Скопирована ссылка: " + fallbackRepoUrl);
+                }
+            }
+
+            @Override
+            public void onError(String error) {
+                setLoading(false);
+                copyTextToClipboard("Repo URL", fallbackRepoUrl, "Скопирована ссылка: " + fallbackRepoUrl);
+            }
+        });
+    }
+
+    private void copyTextToClipboard(String label, String text, String toastMsg) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, text));
+            hapticLight(recyclerView);
+            Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void showGitHubPagesDialog(String repoFullName) {
         if (api == null || repoFullName == null || repoFullName.isEmpty()) return;
         String defaultBranch = "main";
@@ -2948,6 +2984,7 @@ public class MainActivity extends AppCompatActivity {
                     String dlIcon = dlMenuRes != 0 ? "ic_menu_download" : "ic_menu_folder_upload";
                     List<StyledMenuItem> repoOptions = Arrays.asList(
                             new StyledMenuItem(pinAction, "ic_menu_select"),
+                            new StyledMenuItem("Скопировать ссылку", "ic_menu_clipboard"),
                             new StyledMenuItem("GitHub Pages", "ic_menu_folder_upload"),
                             new StyledMenuItem("Переименовать", "ic_menu_rename"),
                             new StyledMenuItem("Скачать ZIP", dlIcon)
@@ -2960,10 +2997,12 @@ public class MainActivity extends AppCompatActivity {
                                     Toast.LENGTH_SHORT).show();
                             renderRepoList(etSearchRepo.getText().toString());
                         } else if (which == 1) {
-                            showGitHubPagesDialog(item.path);
+                            copyRepoLink(item.path);
                         } else if (which == 2) {
-                            showRenameRepoDialog(item);
+                            showGitHubPagesDialog(item.path);
                         } else if (which == 3) {
+                            showRenameRepoDialog(item);
+                        } else if (which == 4) {
                             downloadRepoZipByName(item.path);
                         }
                     });
