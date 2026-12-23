@@ -45,12 +45,13 @@ public class EditorActivity extends AppCompatActivity {
     private String repo, path, currentSha;
 
     private TextView tvFilePath, tvMatchCount, tvLineNumbers;
-    private EditText etCode, etSearchQuery;
+    private EditText etCode, etSearchQuery, etReplaceQuery;
     private ScrollView svEditor;
     private HorizontalScrollView hsvCode;
     private LinearLayout searchBar;
     private ProgressBar progressBar;
-    private Button btnBackEditor, btnFontSize, btnUndoPaste, btnSearchToggle, btnReplaceClipboard, btnSave, btnPrevMatch, btnNextMatch, btnCloseSearch;
+    private Button btnBackEditor, btnFontSize, btnUndoPaste, btnSearchToggle, btnReplaceClipboard, btnSave;
+    private Button btnPrevMatch, btnNextMatch, btnCloseSearch, btnReplaceOne, btnReplaceAll;
 
     private ScaleGestureDetector scaleDetector;
     private float currentFontSizeSp = 12f;
@@ -64,6 +65,9 @@ public class EditorActivity extends AppCompatActivity {
     private int lastLineCount = -1;
     private String previousBeforeClipboard = null;
     private boolean closingSearch = false;
+
+    private int dragAnchorLine = -1;
+    private int lastDraggedLine = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -81,6 +85,7 @@ public class EditorActivity extends AppCompatActivity {
         hsvCode = findViewById(R.id.hsvCode);
         etCode = findViewById(R.id.etCode);
         etSearchQuery = findViewById(R.id.etSearchQuery);
+        etReplaceQuery = findViewById(R.id.etReplaceQuery);
         searchBar = findViewById(R.id.searchBar);
         progressBar = findViewById(R.id.progressBar);
         btnBackEditor = findViewById(R.id.btnBackEditor);
@@ -92,6 +97,8 @@ public class EditorActivity extends AppCompatActivity {
         btnPrevMatch = findViewById(R.id.btnPrevMatch);
         btnNextMatch = findViewById(R.id.btnNextMatch);
         btnCloseSearch = findViewById(R.id.btnCloseSearch);
+        btnReplaceOne = findViewById(R.id.btnReplaceOne);
+        btnReplaceAll = findViewById(R.id.btnReplaceAll);
 
         tvFilePath.setText(path);
         etCode.setHorizontallyScrolling(true);
@@ -119,6 +126,7 @@ public class EditorActivity extends AppCompatActivity {
             }
         });
         updateLineNumbers(etCode.getText());
+        setupLineNumberSelection();
 
         btnBackEditor.setOnClickListener(v -> finish());
 
@@ -134,7 +142,7 @@ public class EditorActivity extends AppCompatActivity {
                 etCode.setText(previousBeforeClipboard);
                 previousBeforeClipboard = null;
                 btnUndoPaste.setVisibility(View.GONE);
-                Toast.makeText(this, "Вставка отменена", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Изменение отменено", Toast.LENGTH_SHORT).show();
             }
         });
 
@@ -142,6 +150,8 @@ public class EditorActivity extends AppCompatActivity {
         btnCloseSearch.setOnClickListener(v -> toggleSearchBar(false));
         btnNextMatch.setOnClickListener(v -> jumpToMatch(1));
         btnPrevMatch.setOnClickListener(v -> jumpToMatch(-1));
+        btnReplaceOne.setOnClickListener(v -> replaceCurrentMatch());
+        btnReplaceAll.setOnClickListener(v -> replaceAllMatches());
         btnReplaceClipboard.setOnClickListener(v -> confirmReplaceFromClipboard());
         btnSave.setOnClickListener(v -> saveFile());
 
@@ -166,7 +176,92 @@ public class EditorActivity extends AppCompatActivity {
             return false;
         });
 
+        etReplaceQuery.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                replaceCurrentMatch();
+                return true;
+            }
+            return false;
+        });
+
         loadFile();
+    }
+
+    private void setupLineNumberSelection() {
+        tvLineNumbers.setOnTouchListener((v, event) -> {
+            Layout layout = tvLineNumbers.getLayout();
+            if (layout == null) return false;
+
+            int action = event.getActionMasked();
+            int y = (int) event.getY() - tvLineNumbers.getTotalPaddingTop() + tvLineNumbers.getScrollY();
+            int line = layout.getLineForVertical(Math.max(0, y));
+
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (svEditor != null) {
+                    svEditor.requestDisallowInterceptTouchEvent(true);
+                }
+                dragAnchorLine = line;
+                lastDraggedLine = line;
+                selectLineRange(dragAnchorLine, line);
+                v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+                return true;
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                if (dragAnchorLine >= 0 && line != lastDraggedLine) {
+                    lastDraggedLine = line;
+                    selectLineRange(dragAnchorLine, line);
+                }
+                return true;
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (svEditor != null) {
+                    svEditor.requestDisallowInterceptTouchEvent(false);
+                }
+                dragAnchorLine = -1;
+                lastDraggedLine = -1;
+                return true;
+            }
+            return false;
+        });
+    }
+
+    private void selectLineRange(int lineA, int lineB) {
+        CharSequence text = etCode.getText();
+        if (text == null) return;
+
+        int startLine = Math.min(lineA, lineB);
+        int endLine = Math.max(lineA, lineB);
+        if (startLine < 0) startLine = 0;
+
+        int len = text.length();
+        int currentLine = 0;
+        int selStart = -1;
+        int selEnd = len;
+
+        if (startLine == 0) {
+            selStart = 0;
+        }
+
+        for (int i = 0; i < len; i++) {
+            if (text.charAt(i) == '\n') {
+                if (currentLine == endLine) {
+                    selEnd = i;
+                    break;
+                }
+                currentLine++;
+                if (currentLine == startLine) {
+                    selStart = i + 1;
+                }
+            }
+        }
+
+        if (selStart < 0) {
+            selStart = len;
+        }
+        if (selEnd < selStart) {
+            selEnd = selStart;
+        }
+
+        etCode.requestFocus();
+        etCode.setSelection(selStart, selEnd);
     }
 
     @Override
@@ -248,6 +343,7 @@ public class EditorActivity extends AppCompatActivity {
         } else {
             closingSearch = true;
             etSearchQuery.setText("");
+            etReplaceQuery.setText("");
             searchBar.setVisibility(View.GONE);
             clearHighlights();
             matchIndices.clear();
@@ -255,8 +351,12 @@ public class EditorActivity extends AppCompatActivity {
             lastQueryLen = 0;
             tvMatchCount.setText("0/0");
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) imm.hideSoftInputFromWindow(etSearchQuery.getWindowToken(), 0);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(etSearchQuery.getWindowToken(), 0);
+                imm.hideSoftInputFromWindow(etReplaceQuery.getWindowToken(), 0);
+            }
             etSearchQuery.clearFocus();
+            etReplaceQuery.clearFocus();
             closingSearch = false;
         }
     }
@@ -295,6 +395,89 @@ public class EditorActivity extends AppCompatActivity {
         } else {
             tvMatchCount.setText("0/" + matchIndices.size());
         }
+    }
+
+    private void replaceCurrentMatch() {
+        String query = etSearchQuery.getText().toString();
+        if (query.isEmpty()) {
+            Toast.makeText(this, "Введите текст для поиска", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (matchIndices.isEmpty() || currentMatchPos < 0 || currentMatchPos >= matchIndices.size()) {
+            runSearch(query, true);
+            if (matchIndices.isEmpty()) {
+                Toast.makeText(this, "Совпадений не найдено", Toast.LENGTH_SHORT).show();
+                return;
+            }
+        }
+
+        Editable editable = etCode.getEditableText();
+        if (editable == null) return;
+
+        int start = matchIndices.get(currentMatchPos);
+        int end = start + lastQueryLen;
+        if (start < 0 || end > editable.length()) {
+            runSearch(query, true);
+            return;
+        }
+
+        String replacement = etReplaceQuery.getText().toString();
+        previousBeforeClipboard = etCode.getText().toString();
+        btnUndoPaste.setVisibility(View.VISIBLE);
+
+        int prevPos = currentMatchPos;
+        clearHighlights();
+        editable.replace(start, end, replacement);
+
+        runSearch(query, false);
+        if (!matchIndices.isEmpty()) {
+            currentMatchPos = Math.min(prevPos, matchIndices.size() - 1);
+            applyHighlights();
+            scrollToMatch(currentMatchPos);
+            tvMatchCount.setText((currentMatchPos + 1) + "/" + matchIndices.size());
+        }
+        btnReplaceOne.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+    }
+
+    private void replaceAllMatches() {
+        String query = etSearchQuery.getText().toString();
+        if (query.isEmpty()) {
+            Toast.makeText(this, "Введите текст для поиска", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        String codeText = etCode.getText().toString();
+        String lowerQuery = query.toLowerCase(Locale.ROOT);
+        String lowerCode = codeText.toLowerCase(Locale.ROOT);
+
+        int idx = lowerCode.indexOf(lowerQuery, 0);
+        if (idx == -1) {
+            Toast.makeText(this, "Совпадений не найдено", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        String replacement = etReplaceQuery.getText().toString();
+        StringBuilder sb = new StringBuilder(codeText.length());
+        int lastPos = 0;
+        int count = 0;
+
+        while (idx != -1) {
+            sb.append(codeText, lastPos, idx);
+            sb.append(replacement);
+            lastPos = idx + query.length();
+            count++;
+            idx = lowerCode.indexOf(lowerQuery, lastPos);
+        }
+        sb.append(codeText, lastPos, codeText.length());
+
+        previousBeforeClipboard = codeText;
+        btnUndoPaste.setVisibility(View.VISIBLE);
+
+        clearHighlights();
+        etCode.setText(sb.toString());
+        runSearch(query, false);
+        btnReplaceAll.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+        Toast.makeText(this, "Заменено совпадений: " + count, Toast.LENGTH_SHORT).show();
     }
 
     private void jumpToMatch(int delta) {
