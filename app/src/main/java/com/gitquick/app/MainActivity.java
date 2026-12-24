@@ -485,6 +485,23 @@ public class MainActivity extends AppCompatActivity {
     }
 
 
+    private void openIssueFineGrainedToken(String repoFullName) {
+        if (repoFullName == null || repoFullName.isEmpty()) return;
+        String shortName = repoFullName.contains("/")
+                ? repoFullName.substring(repoFullName.lastIndexOf('/') + 1)
+                : repoFullName;
+        copyTextToClipboard("Repo Name", shortName, "Имя репозитория скопировано: " + shortName);
+        try {
+            Intent browserIntent = new Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://github.com/settings/personal-access-tokens/new")
+            );
+            startActivity(browserIntent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void copyRepoLink(String repoFullName) {
         if (repoFullName == null || repoFullName.isEmpty()) return;
         final String fallbackRepoUrl = "https://github.com/" + repoFullName;
@@ -2986,6 +3003,7 @@ public class MainActivity extends AppCompatActivity {
                             new StyledMenuItem(pinAction, "ic_menu_select"),
                             new StyledMenuItem("Скопировать ссылку", "ic_menu_clipboard"),
                             new StyledMenuItem("GitHub Pages", "ic_menu_folder_upload"),
+                            new StyledMenuItem("Выпустить токен", "ic_btn_token"),
                             new StyledMenuItem("Переименовать", "ic_menu_rename"),
                             new StyledMenuItem("Скачать ZIP", dlIcon)
                     );
@@ -3001,8 +3019,10 @@ public class MainActivity extends AppCompatActivity {
                         } else if (which == 2) {
                             showGitHubPagesDialog(item.path);
                         } else if (which == 3) {
-                            showRenameRepoDialog(item);
+                            openIssueFineGrainedToken(item.path);
                         } else if (which == 4) {
+                            showRenameRepoDialog(item);
+                        } else if (which == 5) {
                             downloadRepoZipByName(item.path);
                         }
                     });
