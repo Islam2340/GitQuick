@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
@@ -893,13 +894,88 @@ public class GitHubApi {
                         return;
                     }
                     String fullLog = logResp.body().string();
-                    String tail = fullLog.length() > 4000 ? fullLog.substring(fullLog.length() - 4000) : fullLog;
-                    postSuccess(cb, "Job: " + failedJobName + "\n\n" + tail);
+                    String buildPart = stripPostJobCleanup(fullLog);
+                    String smartSummary = extractRelevantErrors(buildPart);
+                    String cleanTail = stripTimestamps(
+                            buildPart.length() > 5000
+                                    ? buildPart.substring(buildPart.length() - 5000)
+                                    : buildPart
+                    );
+
+                    StringBuilder result = new StringBuilder();
+                    result.append("Job: ").append(failedJobName).append("\n\n");
+                    if (!smartSummary.isEmpty()) {
+                        result.append("=== ОШИБКИ ===\n").append(smartSummary).append("\n\n");
+                    }
+                    result.append("=== КОНЕЦ СБОРКИ ===\n").append(cleanTail);
+                    postSuccess(cb, result.toString());
                 }
             } catch (Exception e) {
                 postError(cb, "Ошибка чтения лога: " + e.getMessage());
             }
         }).start();
+    }
+
+    private String stripPostJobCleanup(String fullLog) {
+        if (fullLog == null || fullLog.isEmpty()) return "";
+        int cutIdx = fullLog.indexOf("Post job cleanup.");
+        if (cutIdx > 0) {
+            return fullLog.substring(0, cutIdx);
+        }
+        int daemonIdx = fullLog.indexOf("Stopping Gradle daemons");
+        if (daemonIdx > 0) {
+            return fullLog.substring(0, daemonIdx);
+        }
+        return fullLog;
+    }
+
+    private String stripTimestamps(String text) {
+        if (text == null || text.isEmpty()) return "";
+        return text.replaceAll("(?m)^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s*", "").trim();
+    }
+
+    private String extractRelevantErrors(String log) {
+        if (log == null || log.isEmpty()) return "";
+        String[] lines = log.split("\R");
+        boolean[] mark = new boolean[lines.length];
+
+        for (int i = 0; i < lines.length; i++) {
+            String l = lines[i];
+            String lower = l.toLowerCase(Locale.ROOT);
+            boolean hit = l.contains("error:")
+                    || l.contains("FAILURE:")
+                    || l.contains("Execution failed")
+                    || l.contains("* What went wrong:")
+                    || l.contains(" FAILED")
+                    || l.contains("e: file://")
+                    || lower.contains("cannot find symbol")
+                    || lower.contains("does not exist")
+                    || lower.contains("unreported exception")
+                    || lower.contains("incompatible types")
+                    || lower.contains("aapt2")
+                    || lower.contains("android resource linking failed")
+                    || lower.contains("duplicate class")
+                    || lower.contains("compilation failed");
+
+            if (hit) {
+                int from = Math.max(0, i - 2);
+                int to = Math.min(lines.length - 1, i + 6);
+                for (int k = from; k <= to; k++) {
+                    mark[k] = true;
+                }
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        for (int i = 0; i < lines.length; i++) {
+            if (!mark[i]) continue;
+            String clean = lines[i].replaceFirst("^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s*", "");
+            sb.append(clean).append('\n');
+            count++;
+            if (count >= 120 || sb.length() > 7000) break;
+        }
+        return sb.toString().trim();
     }
 
     public void getPagesInfo(String repo, Callback<PagesInfo> cb) {
