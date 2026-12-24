@@ -931,12 +931,12 @@ public class GitHubApi {
 
     private String stripTimestamps(String text) {
         if (text == null || text.isEmpty()) return "";
-        return text.replaceAll("(?m)^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s*", "").trim();
+        return text.replaceAll("(?m)^\\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z\\s*", "").trim();
     }
 
     private String extractRelevantErrors(String log) {
         if (log == null || log.isEmpty()) return "";
-        String[] lines = log.split("\R");
+        String[] lines = log.split("\\R");
         boolean[] mark = new boolean[lines.length];
 
         for (int i = 0; i < lines.length; i++) {
@@ -970,7 +970,7 @@ public class GitHubApi {
         int count = 0;
         for (int i = 0; i < lines.length; i++) {
             if (!mark[i]) continue;
-            String clean = lines[i].replaceFirst("^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s*", "");
+            String clean = lines[i].replaceFirst("^\\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z\\s*", "");
             sb.append(clean).append('\n');
             count++;
             if (count >= 120 || sb.length() > 7000) break;
