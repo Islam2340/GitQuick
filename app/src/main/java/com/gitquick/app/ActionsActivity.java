@@ -81,6 +81,7 @@ public class ActionsActivity extends AppCompatActivity {
 
     private boolean selectionMode = false;
     private final Set<Long> selectedRunIds = new LinkedHashSet<>();
+    private CharSequence originalRefreshText = "↻";
 
     private ObjectAnimator pulseAnimator;
     private final Handler pollHandler = new Handler(Looper.getMainLooper());
@@ -143,7 +144,14 @@ public class ActionsActivity extends AppCompatActivity {
                 openManualWorkflowDialog();
             }
         });
-        btnRefreshActions.setOnClickListener(v -> loadRuns(false));
+        originalRefreshText = btnRefreshActions.getText();
+        btnRefreshActions.setOnClickListener(v -> {
+            if (selectionMode) {
+                toggleSelectAllRuns();
+            } else {
+                loadRuns(false);
+            }
+        });
 
         setupPulseAnimation();
         loadRuns(false);
@@ -1020,6 +1028,7 @@ public class ActionsActivity extends AppCompatActivity {
         final AlertDialog[] dialogHolder = new AlertDialog[1];
         final Set<Long> selectedArtIds = new LinkedHashSet<>();
         final Set<Long> selectedCacheIds = new LinkedHashSet<>();
+        final List<CheckBox> allStorageCheckBoxes = new ArrayList<>();
 
         final Button btnDeleteSelected = new Button(this);
         btnDeleteSelected.setText("Удалить выбранное (0)");
@@ -1109,9 +1118,33 @@ public class ActionsActivity extends AppCompatActivity {
                         .show();
             });
 
+            Button btnSelectAllStorage = new Button(this);
+            btnSelectAllStorage.setText("Выделить все");
+            btnSelectAllStorage.setTextSize(11f);
+            btnSelectAllStorage.setAllCaps(false);
+            LinearLayout.LayoutParams bSelLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            bSelLp.topMargin = (int) (6 * d);
+            btnSelectAllStorage.setLayoutParams(bSelLp);
+            btnSelectAllStorage.setOnClickListener(v -> {
+                boolean allChecked = !allStorageCheckBoxes.isEmpty();
+                for (CheckBox cb : allStorageCheckBoxes) {
+                    if (!cb.isChecked()) {
+                        allChecked = false;
+                        break;
+                    }
+                }
+                boolean targetState = !allChecked;
+                for (CheckBox cb : allStorageCheckBoxes) {
+                    cb.setChecked(targetState);
+                }
+                btnSelectAllStorage.setText(targetState ? "Снять выделение" : "Выделить все");
+            });
+
             btnRow.addView(btnCleanOld);
             btnRow.addView(btnCleanAll);
             root.addView(btnRow);
+            root.addView(btnSelectAllStorage);
             root.addView(btnDeleteSelected);
         }
 
@@ -1136,7 +1169,7 @@ public class ActionsActivity extends AppCompatActivity {
                 String sub = (art.workflowRunId > 0 ? "Сборка #" + art.workflowRunId + " • " : "")
                         + (days == 0 ? "сегодня" : days + " дн. назад")
                         + " • " + formatBytesMb(art.sizeInBytes);
-                root.addView(createStorageRow(art.name, sub,
+                root.addView(createStorageRow(art.name, sub, allStorageCheckBoxes,
                         checked -> {
                             if (checked) selectedArtIds.add(art.id);
                             else selectedArtIds.remove(art.id);
@@ -1182,7 +1215,7 @@ public class ActionsActivity extends AppCompatActivity {
             for (GitHubApi.ActionsCacheItem cache : caches) {
                 long days = getAgeDays(cache.lastAccessedAt.isEmpty() ? cache.createdAt : cache.lastAccessedAt);
                 String sub = (days == 0 ? "сегодня" : days + " дн. назад") + " • " + formatBytesMb(cache.sizeInBytes);
-                root.addView(createStorageRow(cache.key, sub,
+                root.addView(createStorageRow(cache.key, sub, allStorageCheckBoxes,
                         checked -> {
                             if (checked) selectedCacheIds.add(cache.id);
                             else selectedCacheIds.remove(cache.id);
@@ -1229,7 +1262,7 @@ public class ActionsActivity extends AppCompatActivity {
         void onToggle(boolean checked);
     }
 
-    private View createStorageRow(String title, String subtitle, OnCheckedToggle onToggle, Runnable onDelete) {
+    private View createStorageRow(String title, String subtitle, List<CheckBox> checkBoxList, OnCheckedToggle onToggle, Runnable onDelete) {
         float d = getResources().getDisplayMetrics().density;
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1247,6 +1280,7 @@ public class ActionsActivity extends AppCompatActivity {
         row.setBackground(bg);
 
         CheckBox cb = new CheckBox(this);
+        if (checkBoxList != null) checkBoxList.add(cb);
         cb.setOnCheckedChangeListener((buttonView, isChecked) -> {
             GradientDrawable rBg = new GradientDrawable();
             rBg.setCornerRadius(10 * d);
@@ -1394,16 +1428,46 @@ public class ActionsActivity extends AppCompatActivity {
         }
     }
 
+    private void toggleSelectAllRuns() {
+        List<Long> completedIds = new ArrayList<>();
+        for (GitHubApi.WorkflowRun r : runs) {
+            if ("completed".equals(r.status)) {
+                completedIds.add(r.id);
+            }
+        }
+        if (completedIds.isEmpty()) return;
+
+        boolean allSelected = true;
+        for (Long id : completedIds) {
+            if (!selectedRunIds.contains(id)) {
+                allSelected = false;
+                break;
+            }
+        }
+
+        if (allSelected) {
+            selectedRunIds.clear();
+            exitSelectionMode();
+        } else {
+            selectedRunIds.clear();
+            selectedRunIds.addAll(completedIds);
+            updateSelectionUi();
+            adapter.notifyDataSetChanged();
+        }
+    }
+
     private void updateSelectionUi() {
         if (selectionMode) {
             tvTitle.setText("Выбрано: " + selectedRunIds.size());
             btnCancelRun.setVisibility(View.VISIBLE);
             btnCancelRun.setText("✕ Отмена");
             btnRunWorkflow.setText("Удалить (" + selectedRunIds.size() + ")");
+            btnRefreshActions.setText("Все");
         } else {
             tvTitle.setText("Actions: " + repo);
             btnCancelRun.setText("✕ Стоп");
             btnRunWorkflow.setText("▶ Сборка");
+            btnRefreshActions.setText(originalRefreshText);
             updateActiveBuildBanner();
         }
     }
