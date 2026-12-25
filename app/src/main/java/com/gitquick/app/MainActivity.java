@@ -3003,6 +3003,7 @@ public class MainActivity extends AppCompatActivity {
                             new StyledMenuItem(pinAction, "ic_menu_select"),
                             new StyledMenuItem("Скопировать ссылку", "ic_menu_clipboard"),
                             new StyledMenuItem("GitHub Pages", "ic_menu_folder_upload"),
+                            new StyledMenuItem("Хранилище и очистка", "ic_menu_delete"),
                             new StyledMenuItem("Выпустить токен", "ic_btn_token"),
                             new StyledMenuItem("Переименовать", "ic_menu_rename"),
                             new StyledMenuItem("Скачать ZIP", dlIcon)
@@ -3019,10 +3020,15 @@ public class MainActivity extends AppCompatActivity {
                         } else if (which == 2) {
                             showGitHubPagesDialog(item.path);
                         } else if (which == 3) {
-                            openIssueFineGrainedToken(item.path);
+                            Intent stIntent = new Intent(MainActivity.this, ActionsActivity.class);
+                            stIntent.putExtra("repo", item.path);
+                            stIntent.putExtra("open_storage", true);
+                            startActivity(stIntent);
                         } else if (which == 4) {
-                            showRenameRepoDialog(item);
+                            openIssueFineGrainedToken(item.path);
                         } else if (which == 5) {
+                            showRenameRepoDialog(item);
+                        } else if (which == 6) {
                             downloadRepoZipByName(item.path);
                         }
                     });
