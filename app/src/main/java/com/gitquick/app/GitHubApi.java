@@ -143,6 +143,40 @@ public class GitHubApi {
         }
     }
 
+    public static class RepoArtifactItem {
+        public final long id;
+        public final String name;
+        public final long sizeInBytes;
+        public final String createdAt;
+        public final boolean expired;
+        public final long workflowRunId;
+
+        public RepoArtifactItem(long id, String name, long sizeInBytes, String createdAt, boolean expired, long workflowRunId) {
+            this.id = id;
+            this.name = name;
+            this.sizeInBytes = sizeInBytes;
+            this.createdAt = createdAt;
+            this.expired = expired;
+            this.workflowRunId = workflowRunId;
+        }
+    }
+
+    public static class ActionsCacheItem {
+        public final long id;
+        public final String key;
+        public final long sizeInBytes;
+        public final String createdAt;
+        public final String lastAccessedAt;
+
+        public ActionsCacheItem(long id, String key, long sizeInBytes, String createdAt, String lastAccessedAt) {
+            this.id = id;
+            this.key = key;
+            this.sizeInBytes = sizeInBytes;
+            this.createdAt = createdAt;
+            this.lastAccessedAt = lastAccessedAt;
+        }
+    }
+
     public static class ArtifactItem {
         public final long id;
         public final String name;
@@ -1055,6 +1089,135 @@ public class GitHubApi {
                     JSONObject obj = new JSONObject(respStr);
                     String url = obj.optString("html_url", "");
                     postSuccess(cb, new PagesInfo(true, url, targetBranch, targetPath));
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void getRepoArtifacts(String repo, Callback<List<RepoArtifactItem>> cb) {
+        new Thread(() -> {
+            try {
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/actions/artifacts?per_page=100").build();
+                try (Response resp = client.newCall(req).execute()) {
+                    String body = resp.body() != null ? resp.body().string() : "";
+                    if (!resp.isSuccessful()) {
+                        postError(cb, "Ошибка загрузки артефактов (" + resp.code() + ")");
+                        return;
+                    }
+                    JSONObject obj = new JSONObject(body);
+                    JSONArray arr = obj.optJSONArray("artifacts");
+                    List<RepoArtifactItem> list = new ArrayList<>();
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject o = arr.getJSONObject(i);
+                            if (o.optBoolean("expired", false)) continue;
+                            long runId = 0L;
+                            if (o.has("workflow_run") && !o.isNull("workflow_run")) {
+                                runId = o.getJSONObject("workflow_run").optLong("id", 0L);
+                            }
+                            list.add(new RepoArtifactItem(
+                                    o.getLong("id"),
+                                    o.optString("name", "artifact"),
+                                    o.optLong("size_in_bytes", 0L),
+                                    o.optString("created_at", ""),
+                                    o.optBoolean("expired", false),
+                                    runId
+                            ));
+                        }
+                    }
+                    postSuccess(cb, list);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void deleteArtifact(String repo, long artifactId, Callback<Void> cb) {
+        new Thread(() -> {
+            try {
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/actions/artifacts/" + artifactId)
+                        .delete()
+                        .build();
+                try (Response resp = client.newCall(req).execute()) {
+                    if (!resp.isSuccessful() && resp.code() != 204) {
+                        postError(cb, "Ошибка удаления артефакта (" + resp.code() + ")");
+                        return;
+                    }
+                    postSuccess(cb, null);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void getActionsCaches(String repo, Callback<List<ActionsCacheItem>> cb) {
+        new Thread(() -> {
+            try {
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/actions/caches?per_page=100").build();
+                try (Response resp = client.newCall(req).execute()) {
+                    String body = resp.body() != null ? resp.body().string() : "";
+                    if (!resp.isSuccessful()) {
+                        postError(cb, "Ошибка загрузки кэшей (" + resp.code() + ")");
+                        return;
+                    }
+                    JSONObject obj = new JSONObject(body);
+                    JSONArray arr = obj.optJSONArray("actions_caches");
+                    List<ActionsCacheItem> list = new ArrayList<>();
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject o = arr.getJSONObject(i);
+                            list.add(new ActionsCacheItem(
+                                    o.getLong("id"),
+                                    o.optString("key", "cache"),
+                                    o.optLong("size_in_bytes", 0L),
+                                    o.optString("created_at", ""),
+                                    o.optString("last_accessed_at", "")
+                            ));
+                        }
+                    }
+                    postSuccess(cb, list);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void deleteActionsCache(String repo, long cacheId, Callback<Void> cb) {
+        new Thread(() -> {
+            try {
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/actions/caches/" + cacheId)
+                        .delete()
+                        .build();
+                try (Response resp = client.newCall(req).execute()) {
+                    if (!resp.isSuccessful() && resp.code() != 204) {
+                        postError(cb, "Ошибка удаления кэша (" + resp.code() + ")");
+                        return;
+                    }
+                    postSuccess(cb, null);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void deleteWorkflowRun(String repo, long runId, Callback<Void> cb) {
+        new Thread(() -> {
+            try {
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/actions/runs/" + runId)
+                        .delete()
+                        .build();
+                try (Response resp = client.newCall(req).execute()) {
+                    if (!resp.isSuccessful() && resp.code() != 204) {
+                        postError(cb, "Ошибка удаления запуска (" + resp.code() + ")");
+                        return;
+                    }
+                    postSuccess(cb, null);
                 }
             } catch (Exception e) {
                 postError(cb, "Ошибка сети: " + e.getMessage());
