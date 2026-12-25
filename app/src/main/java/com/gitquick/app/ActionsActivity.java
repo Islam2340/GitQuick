@@ -28,6 +28,7 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -113,6 +114,7 @@ public class ActionsActivity extends AppCompatActivity {
         recyclerView = findViewById(R.id.recyclerActions);
 
         tvTitle.setText("Actions: " + repo);
+        tvTitle.setOnClickListener(v -> openStorageManagerDialog());
 
         adapter = new RunsAdapter();
         recyclerView.setLayoutManager(new LinearLayoutManager(this));
@@ -130,6 +132,9 @@ public class ActionsActivity extends AppCompatActivity {
         setupPulseAnimation();
         loadRuns(false);
         prefetchWorkflowsAndBranches();
+        if (getIntent().getBooleanExtra("open_storage", false)) {
+            recyclerView.post(this::openStorageManagerDialog);
+        }
     }
 
     @Override
@@ -861,6 +866,401 @@ public class ActionsActivity extends AppCompatActivity {
         });
     }
 
+    private void confirmDeleteWorkflowRun(GitHubApi.WorkflowRun run) {
+        new AlertDialog.Builder(this)
+                .setTitle("Удалить запуск #" + run.id + "?")
+                .setMessage("Будут удалены лог и прикреплённые артефакты этого запуска.")
+                .setPositiveButton("Удалить", (d, w) -> {
+                    progressBar.setVisibility(View.VISIBLE);
+                    api.deleteWorkflowRun(repo, run.id, new GitHubApi.Callback<Void>() {
+                        @Override
+                        public void onSuccess(Void result) {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this, "Запуск #" + run.id + " удалён", Toast.LENGTH_SHORT).show();
+                            loadRuns(true);
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void openStorageManagerDialog() {
+        if (api == null || repo == null || repo.isEmpty()) return;
+        progressBar.setVisibility(View.VISIBLE);
+
+        api.getRepoArtifacts(repo, new GitHubApi.Callback<List<GitHubApi.RepoArtifactItem>>() {
+            @Override
+            public void onSuccess(List<GitHubApi.RepoArtifactItem> artifacts) {
+                api.getActionsCaches(repo, new GitHubApi.Callback<List<GitHubApi.ActionsCacheItem>>() {
+                    @Override
+                    public void onSuccess(List<GitHubApi.ActionsCacheItem> caches) {
+                        progressBar.setVisibility(View.GONE);
+                        showStorageDialogContent(artifacts, caches);
+                    }
+
+                    @Override
+                    public void onError(String error) {
+                        progressBar.setVisibility(View.GONE);
+                        showStorageDialogContent(artifacts, new ArrayList<>());
+                    }
+                });
+            }
+
+            @Override
+            public void onError(String error) {
+                progressBar.setVisibility(View.GONE);
+                Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private String formatBytesMb(long bytes) {
+        if (bytes < 1024 * 1024) {
+            return String.format(Locale.US, "%.1f КБ", bytes / 1024.0);
+        }
+        return String.format(Locale.US, "%.1f МБ", bytes / (1024.0 * 1024.0));
+    }
+
+    private long getAgeDays(String isoDate) {
+        if (isoDate == null || isoDate.trim().isEmpty()) return 0L;
+        try {
+            SimpleDateFormat parser = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+            parser.setTimeZone(TimeZone.getTimeZone("UTC"));
+            Date date = parser.parse(isoDate);
+            if (date == null) return 0L;
+            long diffMs = System.currentTimeMillis() - date.getTime();
+            return Math.max(0L, diffMs / (1000L * 60L * 60L * 24L));
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private void showStorageDialogContent(List<GitHubApi.RepoArtifactItem> artifacts, List<GitHubApi.ActionsCacheItem> caches) {
+        long artBytes = 0L;
+        for (GitHubApi.RepoArtifactItem a : artifacts) artBytes += a.sizeInBytes;
+        long cacheBytes = 0L;
+        for (GitHubApi.ActionsCacheItem c : caches) cacheBytes += c.sizeInBytes;
+        long totalBytes = artBytes + cacheBytes;
+
+        float d = getResources().getDisplayMetrics().density;
+        int pad = (int) (14 * d);
+
+        ScrollView scrollView = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(pad, (int) (10 * d), pad, (int) (10 * d));
+        scrollView.addView(root);
+
+        // Summary card
+        LinearLayout summaryCard = new LinearLayout(this);
+        summaryCard.setOrientation(LinearLayout.VERTICAL);
+        summaryCard.setPadding((int) (12 * d), (int) (12 * d), (int) (12 * d), (int) (12 * d));
+        GradientDrawable sumBg = new GradientDrawable();
+        sumBg.setCornerRadius(12 * d);
+        sumBg.setColor(getColor(R.color.bg_card));
+        sumBg.setStroke((int) (1 * d), getColor(R.color.bg_card_stroke));
+        summaryCard.setBackground(sumBg);
+
+        TextView tvSumTitle = new TextView(this);
+        tvSumTitle.setText("Занято в этом репозитории");
+        tvSumTitle.setTextSize(12f);
+        tvSumTitle.setTextColor(getColor(R.color.text_secondary));
+
+        int pct = (int) Math.min(100, (totalBytes * 100L) / (500L * 1024L * 1024L));
+        TextView tvSumValue = new TextView(this);
+        tvSumValue.setText(formatBytesMb(totalBytes) + " / 500 МБ (" + pct + "%)");
+        tvSumValue.setTextSize(18f);
+        tvSumValue.setTypeface(Typeface.DEFAULT_BOLD);
+        tvSumValue.setTextColor(getColor(R.color.text_primary));
+        tvSumValue.setPadding(0, (int) (2 * d), 0, (int) (6 * d));
+
+        ProgressBar pbQuota = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pbQuota.setMax(100);
+        pbQuota.setProgress(pct);
+
+        TextView tvSumSub = new TextView(this);
+        tvSumSub.setText("Артефакты: " + formatBytesMb(artBytes) + " (" + artifacts.size() + " шт.) • Кэши: " + formatBytesMb(cacheBytes) + " (" + caches.size() + " шт.)");
+        tvSumSub.setTextSize(11f);
+        tvSumSub.setTextColor(getColor(R.color.text_secondary));
+        tvSumSub.setPadding(0, (int) (6 * d), 0, 0);
+
+        summaryCard.addView(tvSumTitle);
+        summaryCard.addView(tvSumValue);
+        summaryCard.addView(pbQuota);
+        summaryCard.addView(tvSumSub);
+        root.addView(summaryCard);
+
+        final AlertDialog[] dialogHolder = new AlertDialog[1];
+
+        // Quick cleanup buttons
+        if (!artifacts.isEmpty() || !caches.isEmpty()) {
+            LinearLayout btnRow = new LinearLayout(this);
+            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            brLp.topMargin = (int) (10 * d);
+            btnRow.setLayoutParams(brLp);
+
+            Button btnCleanOld = new Button(this);
+            btnCleanOld.setText("Старше 7 дн.");
+            btnCleanOld.setTextSize(11f);
+            btnCleanOld.setAllCaps(false);
+            LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            b1Lp.setMarginEnd((int) (6 * d));
+            btnCleanOld.setLayoutParams(b1Lp);
+            btnCleanOld.setOnClickListener(v -> {
+                if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                bulkCleanupStorage(artifacts, caches, true);
+            });
+
+            Button btnCleanAll = new Button(this);
+            btnCleanAll.setText("Очистить всё");
+            btnCleanAll.setTextSize(11f);
+            btnCleanAll.setAllCaps(false);
+            btnCleanAll.setTextColor(Color.parseColor("#EF4444"));
+            LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            btnCleanAll.setLayoutParams(b2Lp);
+            btnCleanAll.setOnClickListener(v -> {
+                new AlertDialog.Builder(this)
+                        .setTitle("Очистить всё хранилище?")
+                        .setMessage("Будут удалены все артефакты (" + artifacts.size() + ") и кэши (" + caches.size() + ") репозитория " + repo + ".")
+                        .setPositiveButton("Удалить всё", (d2, w2) -> {
+                            if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                            bulkCleanupStorage(artifacts, caches, false);
+                        })
+                        .setNegativeButton("Отмена", null)
+                        .show();
+            });
+
+            btnRow.addView(btnCleanOld);
+            btnRow.addView(btnCleanAll);
+            root.addView(btnRow);
+        }
+
+        // Artifacts section
+        TextView tvArtHeader = new TextView(this);
+        tvArtHeader.setText("АРТЕФАКТЫ СБОРОК (" + artifacts.size() + ")");
+        tvArtHeader.setTextSize(11f);
+        tvArtHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        tvArtHeader.setTextColor(getColor(R.color.text_secondary));
+        tvArtHeader.setPadding(0, (int) (14 * d), 0, (int) (6 * d));
+        root.addView(tvArtHeader);
+
+        if (artifacts.isEmpty()) {
+            TextView tvEmpty = new TextView(this);
+            tvEmpty.setText("Артефактов нет");
+            tvEmpty.setTextSize(12f);
+            tvEmpty.setTextColor(getColor(R.color.text_secondary));
+            root.addView(tvEmpty);
+        } else {
+            for (GitHubApi.RepoArtifactItem art : artifacts) {
+                long days = getAgeDays(art.createdAt);
+                String sub = (art.workflowRunId > 0 ? "Сборка #" + art.workflowRunId + " • " : "")
+                        + (days == 0 ? "сегодня" : days + " дн. назад")
+                        + " • " + formatBytesMb(art.sizeInBytes);
+                root.addView(createStorageRow(art.name, sub, () -> {
+                    if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                    progressBar.setVisibility(View.VISIBLE);
+                    api.deleteArtifact(repo, art.id, new GitHubApi.Callback<Void>() {
+                        @Override
+                        public void onSuccess(Void result) {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this, "Артефакт удалён", Toast.LENGTH_SHORT).show();
+                            openStorageManagerDialog();
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }));
+            }
+        }
+
+        // Caches section
+        TextView tvCacheHeader = new TextView(this);
+        tvCacheHeader.setText("КЭШИ СБОРЩИКА (" + caches.size() + ")");
+        tvCacheHeader.setTextSize(11f);
+        tvCacheHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        tvCacheHeader.setTextColor(getColor(R.color.text_secondary));
+        tvCacheHeader.setPadding(0, (int) (14 * d), 0, (int) (6 * d));
+        root.addView(tvCacheHeader);
+
+        if (caches.isEmpty()) {
+            TextView tvEmptyC = new TextView(this);
+            tvEmptyC.setText("Кэшей нет");
+            tvEmptyC.setTextSize(12f);
+            tvEmptyC.setTextColor(getColor(R.color.text_secondary));
+            root.addView(tvEmptyC);
+        } else {
+            for (GitHubApi.ActionsCacheItem cache : caches) {
+                long days = getAgeDays(cache.lastAccessedAt.isEmpty() ? cache.createdAt : cache.lastAccessedAt);
+                String sub = (days == 0 ? "сегодня" : days + " дн. назад") + " • " + formatBytesMb(cache.sizeInBytes);
+                root.addView(createStorageRow(cache.key, sub, () -> {
+                    if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                    progressBar.setVisibility(View.VISIBLE);
+                    api.deleteActionsCache(repo, cache.id, new GitHubApi.Callback<Void>() {
+                        @Override
+                        public void onSuccess(Void result) {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this, "Кэш удалён", Toast.LENGTH_SHORT).show();
+                            openStorageManagerDialog();
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }));
+            }
+        }
+
+        TextView tvTip = new TextView(this);
+        tvTip.setText("GitHub очищает артефакты сам через 90 дней, но ручное удаление мгновенно освобождает бесплатные 500 МБ.");
+        tvTip.setTextSize(11f);
+        tvTip.setTextColor(getColor(R.color.text_secondary));
+        tvTip.setPadding(0, (int) (12 * d), 0, 0);
+        root.addView(tvTip);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Хранилище & Артефакты")
+                .setView(scrollView)
+                .setPositiveButton("Закрыть", null)
+                .create();
+        dialogHolder[0] = dialog;
+        dialog.show();
+    }
+
+    private View createStorageRow(String title, String subtitle, Runnable onDelete) {
+        float d = getResources().getDisplayMetrics().density;
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding((int) (10 * d), (int) (8 * d), (int) (8 * d), (int) (8 * d));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = (int) (6 * d);
+        row.setLayoutParams(lp);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(10 * d);
+        bg.setColor(getColor(R.color.bg_card));
+        bg.setStroke((int) (1 * d), getColor(R.color.bg_card_stroke));
+        row.setBackground(bg);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView tvT = new TextView(this);
+        tvT.setText(title);
+        tvT.setTextSize(13f);
+        tvT.setTypeface(Typeface.DEFAULT_BOLD);
+        tvT.setTextColor(getColor(R.color.text_primary));
+        tvT.setSingleLine(true);
+        tvT.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+
+        TextView tvS = new TextView(this);
+        tvS.setText(subtitle);
+        tvS.setTextSize(11f);
+        tvS.setTextColor(getColor(R.color.text_secondary));
+        tvS.setSingleLine(true);
+        tvS.setEllipsize(TextUtils.TruncateAt.END);
+
+        textCol.addView(tvT);
+        textCol.addView(tvS);
+
+        Button btnDel = new Button(this);
+        btnDel.setText("✕");
+        btnDel.setTextSize(12f);
+        btnDel.setTextColor(Color.parseColor("#EF4444"));
+        btnDel.setBackgroundColor(Color.TRANSPARENT);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams((int) (36 * d), (int) (36 * d));
+        btnDel.setLayoutParams(dlp);
+        btnDel.setOnClickListener(v -> onDelete.run());
+
+        row.addView(textCol);
+        row.addView(btnDel);
+        return row;
+    }
+
+    private void bulkCleanupStorage(List<GitHubApi.RepoArtifactItem> artifacts, List<GitHubApi.ActionsCacheItem> caches, boolean onlyOlderThan7Days) {
+        List<Long> artIds = new ArrayList<>();
+        for (GitHubApi.RepoArtifactItem a : artifacts) {
+            if (!onlyOlderThan7Days || getAgeDays(a.createdAt) >= 7) {
+                artIds.add(a.id);
+            }
+        }
+        List<Long> cacheIds = new ArrayList<>();
+        for (GitHubApi.ActionsCacheItem c : caches) {
+            String dt = c.lastAccessedAt.isEmpty() ? c.createdAt : c.lastAccessedAt;
+            if (!onlyOlderThan7Days || getAgeDays(dt) >= 7) {
+                cacheIds.add(c.id);
+            }
+        }
+
+        if (artIds.isEmpty() && cacheIds.isEmpty()) {
+            Toast.makeText(this, onlyOlderThan7Days ? "Нет элементов старше 7 дней" : "Хранилище уже пустое", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        progressBar.setVisibility(View.VISIBLE);
+        deleteArtifactsSequentially(artIds, 0, () -> deleteCachesSequentially(cacheIds, 0, () -> {
+            progressBar.setVisibility(View.GONE);
+            Toast.makeText(ActionsActivity.this,
+                    "Удалено: артефактов " + artIds.size() + ", кэшей " + cacheIds.size(),
+                    Toast.LENGTH_LONG).show();
+            openStorageManagerDialog();
+        }));
+    }
+
+    private void deleteArtifactsSequentially(List<Long> ids, int index, Runnable onDone) {
+        if (index >= ids.size()) {
+            if (onDone != null) onDone.run();
+            return;
+        }
+        api.deleteArtifact(repo, ids.get(index), new GitHubApi.Callback<Void>() {
+            @Override
+            public void onSuccess(Void result) {
+                deleteArtifactsSequentially(ids, index + 1, onDone);
+            }
+
+            @Override
+            public void onError(String error) {
+                deleteArtifactsSequentially(ids, index + 1, onDone);
+            }
+        });
+    }
+
+    private void deleteCachesSequentially(List<Long> ids, int index, Runnable onDone) {
+        if (index >= ids.size()) {
+            if (onDone != null) onDone.run();
+            return;
+        }
+        api.deleteActionsCache(repo, ids.get(index), new GitHubApi.Callback<Void>() {
+            @Override
+            public void onSuccess(Void result) {
+                deleteCachesSequentially(ids, index + 1, onDone);
+            }
+
+            @Override
+            public void onError(String error) {
+                deleteCachesSequentially(ids, index + 1, onDone);
+            }
+        });
+    }
+
     class RunsAdapter extends RecyclerView.Adapter<RunsAdapter.VH> {
         class VH extends RecyclerView.ViewHolder {
             TextView tvIcon, tvTitle, tvSubtitle, tvTrailing;
@@ -926,8 +1326,13 @@ public class ActionsActivity extends AppCompatActivity {
                 if (!"completed".equals(r.status)) {
                     new AlertDialog.Builder(ActionsActivity.this)
                             .setTitle("Сборка #" + r.id)
-                            .setItems(new String[]{"Откатить на предыдущую версию"}, (d, which) ->
-                                    promptRevertToPreviousCommit(r))
+                            .setItems(new String[]{
+                                    "Откатить на предыдущую версию",
+                                    "Хранилище и очистка"
+                            }, (d, which) -> {
+                                if (which == 0) promptRevertToPreviousCommit(r);
+                                else openStorageManagerDialog();
+                            })
                             .show();
                     return true;
                 }
@@ -935,7 +1340,9 @@ public class ActionsActivity extends AppCompatActivity {
                     String[] options = {
                             "Сохранить APK в Downloads",
                             "Выбрать папку...",
-                            "Откатить на предыдущую версию"
+                            "Откатить на предыдущую версию",
+                            "Удалить запуск целиком",
+                            "Хранилище и очистка"
                     };
                     new AlertDialog.Builder(ActionsActivity.this)
                             .setTitle("Сборка #" + r.id)
@@ -943,14 +1350,23 @@ public class ActionsActivity extends AppCompatActivity {
                                 if (which == 0) downloadApkAndSave(r, true);
                                 else if (which == 1) downloadApkAndSave(r, false);
                                 else if (which == 2) promptRevertToPreviousCommit(r);
+                                else if (which == 3) confirmDeleteWorkflowRun(r);
+                                else if (which == 4) openStorageManagerDialog();
                             })
                             .show();
                     return true;
                 }
                 new AlertDialog.Builder(ActionsActivity.this)
                         .setTitle("Сборка #" + r.id)
-                        .setItems(new String[]{"Откатить на предыдущую версию"}, (d, which) ->
-                                promptRevertToPreviousCommit(r))
+                        .setItems(new String[]{
+                                "Откатить на предыдущую версию",
+                                "Удалить запуск целиком",
+                                "Хранилище и очистка"
+                        }, (d, which) -> {
+                            if (which == 0) promptRevertToPreviousCommit(r);
+                            else if (which == 1) confirmDeleteWorkflowRun(r);
+                            else openStorageManagerDialog();
+                        })
                         .show();
                 return true;
             });
