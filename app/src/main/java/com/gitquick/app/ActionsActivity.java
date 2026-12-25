@@ -24,6 +24,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -51,7 +52,9 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.TimeZone;
 import java.util.zip.ZipEntry;
@@ -75,6 +78,9 @@ public class ActionsActivity extends AppCompatActivity {
     private final List<GitHubApi.WorkflowItem> workflows = new ArrayList<>();
     private final List<GitHubApi.BranchItem> branches = new ArrayList<>();
     private RunsAdapter adapter;
+
+    private boolean selectionMode = false;
+    private final Set<Long> selectedRunIds = new LinkedHashSet<>();
 
     private ObjectAnimator pulseAnimator;
     private final Handler pollHandler = new Handler(Looper.getMainLooper());
@@ -121,12 +127,22 @@ public class ActionsActivity extends AppCompatActivity {
         recyclerView.setAdapter(adapter);
 
         btnCancelRun.setOnClickListener(v -> {
+            if (selectionMode) {
+                exitSelectionMode();
+                return;
+            }
             GitHubApi.WorkflowRun active = findFirstActiveRun();
             if (active != null) {
                 confirmCancelRun(active);
             }
         });
-        btnRunWorkflow.setOnClickListener(v -> openManualWorkflowDialog());
+        btnRunWorkflow.setOnClickListener(v -> {
+            if (selectionMode) {
+                confirmDeleteSelectedRuns();
+            } else {
+                openManualWorkflowDialog();
+            }
+        });
         btnRefreshActions.setOnClickListener(v -> loadRuns(false));
 
         setupPulseAnimation();
@@ -631,7 +647,9 @@ public class ActionsActivity extends AppCompatActivity {
         GitHubApi.WorkflowRun activeRun = findFirstActiveRun();
 
         if (activeRun != null) {
-            btnCancelRun.setVisibility(View.VISIBLE);
+            if (!selectionMode) {
+                btnCancelRun.setVisibility(View.VISIBLE);
+            }
             layoutActiveBuild.setVisibility(View.VISIBLE);
             pbRingSpinner.setVisibility(View.VISIBLE);
             pbBuildActivity.setVisibility(View.VISIBLE);
@@ -641,7 +659,9 @@ public class ActionsActivity extends AppCompatActivity {
             startPulseAnimation();
             scheduleNextPoll();
         } else {
-            btnCancelRun.setVisibility(View.GONE);
+            if (!selectionMode) {
+                btnCancelRun.setVisibility(View.GONE);
+            }
             layoutActiveBuild.setVisibility(View.GONE);
             pbRingSpinner.setVisibility(View.GONE);
             pbBuildActivity.setVisibility(View.GONE);
@@ -998,6 +1018,56 @@ public class ActionsActivity extends AppCompatActivity {
         root.addView(summaryCard);
 
         final AlertDialog[] dialogHolder = new AlertDialog[1];
+        final Set<Long> selectedArtIds = new LinkedHashSet<>();
+        final Set<Long> selectedCacheIds = new LinkedHashSet<>();
+
+        final Button btnDeleteSelected = new Button(this);
+        btnDeleteSelected.setText("Удалить выбранное (0)");
+        btnDeleteSelected.setTextSize(12f);
+        btnDeleteSelected.setAllCaps(false);
+        btnDeleteSelected.setTextColor(Color.WHITE);
+        GradientDrawable delSelBg = new GradientDrawable();
+        delSelBg.setCornerRadius(10 * d);
+        delSelBg.setColor(Color.parseColor("#DC2626"));
+        btnDeleteSelected.setBackground(delSelBg);
+        LinearLayout.LayoutParams delSelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        delSelLp.topMargin = (int) (8 * d);
+        btnDeleteSelected.setLayoutParams(delSelLp);
+        btnDeleteSelected.setVisibility(View.GONE);
+
+        Runnable updateSelectedBtn = () -> {
+            int count = selectedArtIds.size() + selectedCacheIds.size();
+            if (count > 0) {
+                btnDeleteSelected.setText("Удалить выбранное (" + count + ")");
+                btnDeleteSelected.setVisibility(View.VISIBLE);
+            } else {
+                btnDeleteSelected.setVisibility(View.GONE);
+            }
+        };
+
+        btnDeleteSelected.setOnClickListener(v -> {
+            int count = selectedArtIds.size() + selectedCacheIds.size();
+            if (count == 0) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("Удалить выбранное (" + count + ")?")
+                    .setMessage("Артефактов: " + selectedArtIds.size() + ", кэшей: " + selectedCacheIds.size())
+                    .setPositiveButton("Удалить", (d2, w2) -> {
+                        if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                        List<Long> aIds = new ArrayList<>(selectedArtIds);
+                        List<Long> cIds = new ArrayList<>(selectedCacheIds);
+                        progressBar.setVisibility(View.VISIBLE);
+                        deleteArtifactsSequentially(aIds, 0, () -> deleteCachesSequentially(cIds, 0, () -> {
+                            progressBar.setVisibility(View.GONE);
+                            Toast.makeText(ActionsActivity.this,
+                                    "Удалено: артефактов " + aIds.size() + ", кэшей " + cIds.size(),
+                                    Toast.LENGTH_LONG).show();
+                            openStorageManagerDialog();
+                        }));
+                    })
+                    .setNegativeButton("Отмена", null)
+                    .show();
+        });
 
         // Quick cleanup buttons
         if (!artifacts.isEmpty() || !caches.isEmpty()) {
@@ -1042,6 +1112,7 @@ public class ActionsActivity extends AppCompatActivity {
             btnRow.addView(btnCleanOld);
             btnRow.addView(btnCleanAll);
             root.addView(btnRow);
+            root.addView(btnDeleteSelected);
         }
 
         // Artifacts section
@@ -1065,24 +1136,30 @@ public class ActionsActivity extends AppCompatActivity {
                 String sub = (art.workflowRunId > 0 ? "Сборка #" + art.workflowRunId + " • " : "")
                         + (days == 0 ? "сегодня" : days + " дн. назад")
                         + " • " + formatBytesMb(art.sizeInBytes);
-                root.addView(createStorageRow(art.name, sub, () -> {
-                    if (dialogHolder[0] != null) dialogHolder[0].dismiss();
-                    progressBar.setVisibility(View.VISIBLE);
-                    api.deleteArtifact(repo, art.id, new GitHubApi.Callback<Void>() {
-                        @Override
-                        public void onSuccess(Void result) {
-                            progressBar.setVisibility(View.GONE);
-                            Toast.makeText(ActionsActivity.this, "Артефакт удалён", Toast.LENGTH_SHORT).show();
-                            openStorageManagerDialog();
-                        }
+                root.addView(createStorageRow(art.name, sub,
+                        checked -> {
+                            if (checked) selectedArtIds.add(art.id);
+                            else selectedArtIds.remove(art.id);
+                            updateSelectedBtn.run();
+                        },
+                        () -> {
+                            if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                            progressBar.setVisibility(View.VISIBLE);
+                            api.deleteArtifact(repo, art.id, new GitHubApi.Callback<Void>() {
+                                @Override
+                                public void onSuccess(Void result) {
+                                    progressBar.setVisibility(View.GONE);
+                                    Toast.makeText(ActionsActivity.this, "Артефакт удалён", Toast.LENGTH_SHORT).show();
+                                    openStorageManagerDialog();
+                                }
 
-                        @Override
-                        public void onError(String error) {
-                            progressBar.setVisibility(View.GONE);
-                            Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
-                        }
-                    });
-                }));
+                                @Override
+                                public void onError(String error) {
+                                    progressBar.setVisibility(View.GONE);
+                                    Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        }));
             }
         }
 
@@ -1105,24 +1182,30 @@ public class ActionsActivity extends AppCompatActivity {
             for (GitHubApi.ActionsCacheItem cache : caches) {
                 long days = getAgeDays(cache.lastAccessedAt.isEmpty() ? cache.createdAt : cache.lastAccessedAt);
                 String sub = (days == 0 ? "сегодня" : days + " дн. назад") + " • " + formatBytesMb(cache.sizeInBytes);
-                root.addView(createStorageRow(cache.key, sub, () -> {
-                    if (dialogHolder[0] != null) dialogHolder[0].dismiss();
-                    progressBar.setVisibility(View.VISIBLE);
-                    api.deleteActionsCache(repo, cache.id, new GitHubApi.Callback<Void>() {
-                        @Override
-                        public void onSuccess(Void result) {
-                            progressBar.setVisibility(View.GONE);
-                            Toast.makeText(ActionsActivity.this, "Кэш удалён", Toast.LENGTH_SHORT).show();
-                            openStorageManagerDialog();
-                        }
+                root.addView(createStorageRow(cache.key, sub,
+                        checked -> {
+                            if (checked) selectedCacheIds.add(cache.id);
+                            else selectedCacheIds.remove(cache.id);
+                            updateSelectedBtn.run();
+                        },
+                        () -> {
+                            if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                            progressBar.setVisibility(View.VISIBLE);
+                            api.deleteActionsCache(repo, cache.id, new GitHubApi.Callback<Void>() {
+                                @Override
+                                public void onSuccess(Void result) {
+                                    progressBar.setVisibility(View.GONE);
+                                    Toast.makeText(ActionsActivity.this, "Кэш удалён", Toast.LENGTH_SHORT).show();
+                                    openStorageManagerDialog();
+                                }
 
-                        @Override
-                        public void onError(String error) {
-                            progressBar.setVisibility(View.GONE);
-                            Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
-                        }
-                    });
-                }));
+                                @Override
+                                public void onError(String error) {
+                                    progressBar.setVisibility(View.GONE);
+                                    Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        }));
             }
         }
 
@@ -1142,12 +1225,16 @@ public class ActionsActivity extends AppCompatActivity {
         dialog.show();
     }
 
-    private View createStorageRow(String title, String subtitle, Runnable onDelete) {
+    private interface OnCheckedToggle {
+        void onToggle(boolean checked);
+    }
+
+    private View createStorageRow(String title, String subtitle, OnCheckedToggle onToggle, Runnable onDelete) {
         float d = getResources().getDisplayMetrics().density;
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding((int) (10 * d), (int) (8 * d), (int) (8 * d), (int) (8 * d));
+        row.setPadding((int) (6 * d), (int) (8 * d), (int) (6 * d), (int) (8 * d));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = (int) (6 * d);
@@ -1158,6 +1245,17 @@ public class ActionsActivity extends AppCompatActivity {
         bg.setColor(getColor(R.color.bg_card));
         bg.setStroke((int) (1 * d), getColor(R.color.bg_card_stroke));
         row.setBackground(bg);
+
+        CheckBox cb = new CheckBox(this);
+        cb.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            GradientDrawable rBg = new GradientDrawable();
+            rBg.setCornerRadius(10 * d);
+            rBg.setColor(isChecked ? getColor(R.color.pill_build_bg) : getColor(R.color.bg_card));
+            rBg.setStroke((int) ((isChecked ? 1.5f : 1f) * d),
+                    isChecked ? Color.parseColor("#DC2626") : getColor(R.color.bg_card_stroke));
+            row.setBackground(rBg);
+            onToggle.onToggle(isChecked);
+        });
 
         LinearLayout textCol = new LinearLayout(this);
         textCol.setOrientation(LinearLayout.VERTICAL);
@@ -1190,6 +1288,9 @@ public class ActionsActivity extends AppCompatActivity {
         btnDel.setLayoutParams(dlp);
         btnDel.setOnClickListener(v -> onDelete.run());
 
+        row.setOnClickListener(v -> cb.setChecked(!cb.isChecked()));
+
+        row.addView(cb);
         row.addView(textCol);
         row.addView(btnDel);
         return row;
@@ -1261,6 +1362,87 @@ public class ActionsActivity extends AppCompatActivity {
         });
     }
 
+    private void enterSelectionMode(GitHubApi.WorkflowRun initialRun) {
+        selectionMode = true;
+        selectedRunIds.clear();
+        if (initialRun != null) {
+            selectedRunIds.add(initialRun.id);
+        }
+        updateSelectionUi();
+        adapter.notifyDataSetChanged();
+    }
+
+    private void exitSelectionMode() {
+        if (!selectionMode && selectedRunIds.isEmpty()) return;
+        selectionMode = false;
+        selectedRunIds.clear();
+        updateSelectionUi();
+        adapter.notifyDataSetChanged();
+    }
+
+    private void toggleRunSelection(GitHubApi.WorkflowRun run) {
+        if (selectedRunIds.contains(run.id)) {
+            selectedRunIds.remove(run.id);
+        } else {
+            selectedRunIds.add(run.id);
+        }
+        if (selectedRunIds.isEmpty()) {
+            exitSelectionMode();
+        } else {
+            updateSelectionUi();
+            adapter.notifyDataSetChanged();
+        }
+    }
+
+    private void updateSelectionUi() {
+        if (selectionMode) {
+            tvTitle.setText("Выбрано: " + selectedRunIds.size());
+            btnCancelRun.setVisibility(View.VISIBLE);
+            btnCancelRun.setText("✕ Отмена");
+            btnRunWorkflow.setText("Удалить (" + selectedRunIds.size() + ")");
+        } else {
+            tvTitle.setText("Actions: " + repo);
+            btnCancelRun.setText("✕ Стоп");
+            btnRunWorkflow.setText("▶ Сборка");
+            updateActiveBuildBanner();
+        }
+    }
+
+    private void confirmDeleteSelectedRuns() {
+        if (selectedRunIds.isEmpty()) return;
+        List<Long> idsToDelete = new ArrayList<>(selectedRunIds);
+        new AlertDialog.Builder(this)
+                .setTitle("Удалить выбранные запуски (" + idsToDelete.size() + ")?")
+                .setMessage("Логи и прикреплённые артефакты выбранных сборок будут удалены.")
+                .setPositiveButton("Удалить", (d, w) -> {
+                    exitSelectionMode();
+                    progressBar.setVisibility(View.VISIBLE);
+                    deleteRunsSequentially(idsToDelete, 0);
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void deleteRunsSequentially(List<Long> ids, int index) {
+        if (index >= ids.size()) {
+            progressBar.setVisibility(View.GONE);
+            Toast.makeText(ActionsActivity.this, "Удалено запусков: " + ids.size(), Toast.LENGTH_SHORT).show();
+            loadRuns(true);
+            return;
+        }
+        api.deleteWorkflowRun(repo, ids.get(index), new GitHubApi.Callback<Void>() {
+            @Override
+            public void onSuccess(Void result) {
+                deleteRunsSequentially(ids, index + 1);
+            }
+
+            @Override
+            public void onError(String error) {
+                deleteRunsSequentially(ids, index + 1);
+            }
+        });
+    }
+
     class RunsAdapter extends RecyclerView.Adapter<RunsAdapter.VH> {
         class VH extends RecyclerView.ViewHolder {
             TextView tvIcon, tvTitle, tvSubtitle, tvTrailing;
@@ -1314,15 +1496,38 @@ public class ActionsActivity extends AppCompatActivity {
                 h.tvSubtitle.setText(r.name + " • тап — ошибка, зажать — откат");
             }
 
-            h.tvIcon.setText(badgeText);
+            boolean isChecked = selectionMode && selectedRunIds.contains(r.id);
+            h.tvIcon.setText(isChecked ? "✓" : badgeText);
             if (h.tvIcon.getBackground() != null) {
                 GradientDrawable bg = (GradientDrawable) h.tvIcon.getBackground().mutate();
-                bg.setColor(badgeColor);
+                bg.setColor(isChecked ? Color.parseColor("#DC2626") : badgeColor);
             }
 
-            h.itemView.setOnClickListener(v -> onRunClicked(r));
+            if (h.itemView.getBackground() != null) {
+                GradientDrawable cardBg = (GradientDrawable) h.itemView.getBackground().mutate();
+                float d = getResources().getDisplayMetrics().density;
+                if (isChecked) {
+                    cardBg.setColor(getColor(R.color.pill_build_bg));
+                    cardBg.setStroke((int) (2 * d), Color.parseColor("#DC2626"));
+                } else {
+                    cardBg.setColor(getColor(R.color.bg_card));
+                    cardBg.setStroke((int) (1 * d), getColor(R.color.bg_card_stroke));
+                }
+            }
+
+            h.itemView.setOnClickListener(v -> {
+                if (selectionMode) {
+                    toggleRunSelection(r);
+                } else {
+                    onRunClicked(r);
+                }
+            });
             h.itemView.setOnLongClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+                if (selectionMode) {
+                    toggleRunSelection(r);
+                    return true;
+                }
                 if (!"completed".equals(r.status)) {
                     new AlertDialog.Builder(ActionsActivity.this)
                             .setTitle("Сборка #" + r.id)
@@ -1338,6 +1543,7 @@ public class ActionsActivity extends AppCompatActivity {
                 }
                 if ("success".equals(r.conclusion)) {
                     String[] options = {
+                            "Выбрать несколько для удаления",
                             "Сохранить APK в Downloads",
                             "Выбрать папку...",
                             "Откатить на предыдущую версию",
@@ -1347,11 +1553,12 @@ public class ActionsActivity extends AppCompatActivity {
                     new AlertDialog.Builder(ActionsActivity.this)
                             .setTitle("Сборка #" + r.id)
                             .setItems(options, (d, which) -> {
-                                if (which == 0) downloadApkAndSave(r, true);
-                                else if (which == 1) downloadApkAndSave(r, false);
-                                else if (which == 2) promptRevertToPreviousCommit(r);
-                                else if (which == 3) confirmDeleteWorkflowRun(r);
-                                else if (which == 4) openStorageManagerDialog();
+                                if (which == 0) enterSelectionMode(r);
+                                else if (which == 1) downloadApkAndSave(r, true);
+                                else if (which == 2) downloadApkAndSave(r, false);
+                                else if (which == 3) promptRevertToPreviousCommit(r);
+                                else if (which == 4) confirmDeleteWorkflowRun(r);
+                                else if (which == 5) openStorageManagerDialog();
                             })
                             .show();
                     return true;
@@ -1359,12 +1566,14 @@ public class ActionsActivity extends AppCompatActivity {
                 new AlertDialog.Builder(ActionsActivity.this)
                         .setTitle("Сборка #" + r.id)
                         .setItems(new String[]{
+                                "Выбрать несколько для удаления",
                                 "Откатить на предыдущую версию",
                                 "Удалить запуск целиком",
                                 "Хранилище и очистка"
                         }, (d, which) -> {
-                            if (which == 0) promptRevertToPreviousCommit(r);
-                            else if (which == 1) confirmDeleteWorkflowRun(r);
+                            if (which == 0) enterSelectionMode(r);
+                            else if (which == 1) promptRevertToPreviousCommit(r);
+                            else if (which == 2) confirmDeleteWorkflowRun(r);
                             else openStorageManagerDialog();
                         })
                         .show();
