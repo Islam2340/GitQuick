@@ -6,6 +6,7 @@ import android.animation.ValueAnimator;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -38,6 +39,7 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.FileProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -720,7 +722,7 @@ public class ActionsActivity extends AppCompatActivity {
             public void onSuccess(List<GitHubApi.ArtifactItem> artifacts) {
                 progressBar.setVisibility(View.GONE);
                 if (artifacts.isEmpty()) {
-                    Toast.makeText(ActionsActivity.this, "Артефакты не найдены", Toast.LENGTH_SHORT).show();
+                    installLatestReleaseApk();
                     return;
                 }
                 GitHubApi.ArtifactItem art = artifacts.get(0);
@@ -755,8 +757,7 @@ public class ActionsActivity extends AppCompatActivity {
             @Override
             public void onSuccess(List<GitHubApi.ArtifactItem> artifacts) {
                 if (artifacts.isEmpty()) {
-                    progressBar.setVisibility(View.GONE);
-                    Toast.makeText(ActionsActivity.this, "Артефакты не найдены", Toast.LENGTH_SHORT).show();
+                    downloadLatestReleaseApkAndSave(toDownloads);
                     return;
                 }
                 GitHubApi.ArtifactItem art = artifacts.get(0);
@@ -801,6 +802,88 @@ public class ActionsActivity extends AppCompatActivity {
                 Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
             }
         });
+    }
+
+    private void installLatestReleaseApk() {
+        progressBar.setVisibility(View.VISIBLE);
+        api.getLatestReleaseApk(repo, new GitHubApi.Callback<GitHubApi.ReleaseAssetItem>() {
+            @Override
+            public void onSuccess(GitHubApi.ReleaseAssetItem asset) {
+                File apkFile = new File(getCacheDir(), "release_" + asset.id + ".apk");
+                api.downloadReleaseAsset(asset.apiUrl, apkFile, new GitHubApi.Callback<File>() {
+                    @Override
+                    public void onSuccess(File file) {
+                        progressBar.setVisibility(View.GONE);
+                        installApkFile(file);
+                    }
+
+                    @Override
+                    public void onError(String error) {
+                        progressBar.setVisibility(View.GONE);
+                        Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+
+            @Override
+            public void onError(String error) {
+                progressBar.setVisibility(View.GONE);
+                Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void downloadLatestReleaseApkAndSave(boolean toDownloads) {
+        api.getLatestReleaseApk(repo, new GitHubApi.Callback<GitHubApi.ReleaseAssetItem>() {
+            @Override
+            public void onSuccess(GitHubApi.ReleaseAssetItem asset) {
+                File apkFile = new File(getCacheDir(), "release_export_" + asset.id + ".apk");
+                api.downloadReleaseAsset(asset.apiUrl, apkFile, new GitHubApi.Callback<File>() {
+                    @Override
+                    public void onSuccess(File file) {
+                        progressBar.setVisibility(View.GONE);
+                        String outName = (asset.name != null && !asset.name.isEmpty())
+                                ? asset.name
+                                : "app-release.apk";
+
+                        if (toDownloads) {
+                            boolean saved = saveApkToDownloads(file, outName);
+                            Toast.makeText(ActionsActivity.this,
+                                    saved ? "Сохранено из Releases в Downloads: " + outName : "Не удалось сохранить в Downloads",
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            pendingExportApkFile = file;
+                            pendingExportApkName = outName;
+                            saveApkToCustomFolderLauncher.launch(outName);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String error) {
+                        progressBar.setVisibility(View.GONE);
+                        Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+
+            @Override
+            public void onError(String error) {
+                progressBar.setVisibility(View.GONE);
+                Toast.makeText(ActionsActivity.this, error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void installApkFile(File apkFile) {
+        try {
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apkFile);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Не удалось запустить установку APK: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private File extractFirstApk(File zipFile, long runId) {
