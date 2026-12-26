@@ -177,6 +177,22 @@ public class GitHubApi {
         }
     }
 
+    public static class ReleaseAssetItem {
+        public final long id;
+        public final String name;
+        public final long sizeInBytes;
+        public final String apiUrl;
+        public final String releaseTag;
+
+        public ReleaseAssetItem(long id, String name, long sizeInBytes, String apiUrl, String releaseTag) {
+            this.id = id;
+            this.name = name;
+            this.sizeInBytes = sizeInBytes;
+            this.apiUrl = apiUrl;
+            this.releaseTag = releaseTag;
+        }
+    }
+
     public static class ArtifactItem {
         public final long id;
         public final String name;
@@ -1221,6 +1237,79 @@ public class GitHubApi {
                 }
             } catch (Exception e) {
                 postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void getLatestReleaseApk(String repo, Callback<ReleaseAssetItem> cb) {
+        new Thread(() -> {
+            try {
+                Request req = authRequest(BASE_URL + "/repos/" + repo + "/releases?per_page=10").build();
+                try (Response resp = client.newCall(req).execute()) {
+                    String body = resp.body() != null ? resp.body().string() : "";
+                    if (!resp.isSuccessful()) {
+                        postError(cb, "Ошибка загрузки релизов (" + resp.code() + ")");
+                        return;
+                    }
+                    JSONArray releases = new JSONArray(body);
+                    for (int i = 0; i < releases.length(); i++) {
+                        JSONObject rel = releases.getJSONObject(i);
+                        String tag = rel.optString("tag_name", "");
+                        JSONArray assets = rel.optJSONArray("assets");
+                        if (assets == null) continue;
+                        for (int j = 0; j < assets.length(); j++) {
+                            JSONObject asset = assets.getJSONObject(j);
+                            String name = asset.optString("name", "");
+                            if (name.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                                String apiUrl = asset.optString("url", "");
+                                if (apiUrl.isEmpty()) {
+                                    apiUrl = asset.optString("browser_download_url", "");
+                                }
+                                postSuccess(cb, new ReleaseAssetItem(
+                                        asset.optLong("id", 0L),
+                                        name,
+                                        asset.optLong("size", 0L),
+                                        apiUrl,
+                                        tag
+                                ));
+                                return;
+                            }
+                        }
+                    }
+                    postError(cb, "APK не найден ни в артефактах, ни в Releases");
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void downloadReleaseAsset(String assetApiUrl, File destFile, Callback<File> cb) {
+        new Thread(() -> {
+            try {
+                Request req = new Request.Builder()
+                        .url(assetApiUrl)
+                        .header("Authorization", "Bearer " + token)
+                        .header("Accept", "application/octet-stream")
+                        .header("X-GitHub-Api-Version", "2022-11-28")
+                        .build();
+                try (Response resp = client.newCall(req).execute()) {
+                    if (!resp.isSuccessful() || resp.body() == null) {
+                        postError(cb, "Ошибка скачивания APK (" + resp.code() + ")");
+                        return;
+                    }
+                    try (InputStream in = resp.body().byteStream();
+                         FileOutputStream out = new FileOutputStream(destFile)) {
+                        byte[] buf = new byte[8192];
+                        int len;
+                        while ((len = in.read(buf)) != -1) {
+                            out.write(buf, 0, len);
+                        }
+                    }
+                    postSuccess(cb, destFile);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка скачивания APK: " + e.getMessage());
             }
         }).start();
     }
