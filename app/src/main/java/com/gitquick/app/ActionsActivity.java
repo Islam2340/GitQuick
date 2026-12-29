@@ -300,6 +300,7 @@ public class ActionsActivity extends AppCompatActivity {
 
         final int[] selectedWfIndex = {defaultWfIdx};
         final String[] selectedBranch = {branchNames.get(0)};
+        final Runnable[] syncWhisperUiHolder = new Runnable[1];
 
         float d = getResources().getDisplayMetrics().density;
         int pad = (int) (16 * d);
@@ -390,7 +391,7 @@ public class ActionsActivity extends AppCompatActivity {
                     wfChecks.get(k).setText(isSel ? "✓" : "○");
                     wfChecks.get(k).setTextColor(isSel ? Color.parseColor("#60A5FA") : getColor(R.color.text_secondary));
                 }
-                syncWhisperUi.run();
+                if (syncWhisperUiHolder[0] != null) syncWhisperUiHolder[0].run();
             });
 
             container.addView(card);
@@ -522,7 +523,7 @@ public class ActionsActivity extends AppCompatActivity {
         cbPublish.setTextSize(12f);
         whisperBox.addView(cbPublish);
 
-        final Runnable syncWhisperUi = () -> {
+        syncWhisperUiHolder[0] = () -> {
             GitHubApi.WorkflowItem curWf = selectableWorkflows.get(selectedWfIndex[0]);
             String hay = ((curWf.name == null ? "" : curWf.name) + " " + (curWf.path == null ? "" : curWf.path)).toLowerCase(Locale.ROOT);
             boolean isWhisper = hay.contains("whisper");
@@ -573,7 +574,7 @@ public class ActionsActivity extends AppCompatActivity {
         });
 
         container.addView(whisperBox);
-        syncWhisperUi.run();
+        if (syncWhisperUiHolder[0] != null) syncWhisperUiHolder[0].run();
 
         new AlertDialog.Builder(this)
                 .setTitle("Запуск workflow вручную")
