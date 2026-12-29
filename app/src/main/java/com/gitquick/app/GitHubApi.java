@@ -3,11 +3,13 @@ package com.gitquick.app;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
+import android.util.Base64OutputStream;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.BufferedOutputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -211,8 +213,8 @@ public class GitHubApi {
         this.token = token;
         this.client = new OkHttpClient.Builder()
                 .connectTimeout(25, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .writeTimeout(60, TimeUnit.SECONDS)
+                .readTimeout(120, TimeUnit.SECONDS)
+                .writeTimeout(180, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .build();
     }
@@ -471,6 +473,164 @@ public class GitHubApi {
                 }
             } catch (Exception e) {
                 postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    public void uploadLargeFileStream(String repo, String branch, String path, InputStream inputStream, File cacheDir, String message, Callback<String> cb) {
+        new Thread(() -> {
+            File tempJson = null;
+            try {
+                if (inputStream == null) {
+                    postError(cb, "Не удалось открыть поток файла");
+                    return;
+                }
+                File dir = (cacheDir != null && cacheDir.exists()) ? cacheDir : new File(System.getProperty("java.io.tmpdir", "/tmp"));
+                tempJson = new File(dir, "blob_upload_" + System.currentTimeMillis() + ".json");
+
+                try (InputStream in = inputStream;
+                     BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(tempJson), 16384)) {
+                    bos.write("{\"encoding\":\"base64\",\"content\":\"".getBytes(StandardCharsets.UTF_8));
+                    bos.flush();
+                    Base64OutputStream b64Out = new Base64OutputStream(bos, Base64.NO_WRAP | Base64.NO_CLOSE);
+                    byte[] buf = new byte[8192];
+                    int len;
+                    while ((len = in.read(buf)) != -1) {
+                        b64Out.write(buf, 0, len);
+                    }
+                    b64Out.flush();
+                    b64Out.close();
+                    bos.write("\"}".getBytes(StandardCharsets.UTF_8));
+                    bos.flush();
+                }
+
+                // 1. Create Git Blob (streaming from tempJson file)
+                RequestBody blobBody = RequestBody.create(tempJson, JSON_TYPE);
+                Request blobReq = authRequest(BASE_URL + "/repos/" + repo + "/git/blobs")
+                        .post(blobBody)
+                        .build();
+                String blobSha;
+                try (Response resp = client.newCall(blobReq).execute()) {
+                    String respStr = resp.body() != null ? resp.body().string() : "";
+                    if (!resp.isSuccessful()) {
+                        String msg = "Ошибка загрузки blob (" + resp.code() + ")";
+                        try {
+                            JSONObject err = new JSONObject(respStr);
+                            if (err.has("message")) msg += ": " + err.getString("message");
+                        } catch (Exception ignored) {}
+                        postError(cb, msg);
+                        return;
+                    }
+                    blobSha = new JSONObject(respStr).getString("sha");
+                }
+
+                // 2. Resolve target branch
+                String targetBranch = (branch == null || branch.trim().isEmpty()) ? "" : branch.trim();
+                if (targetBranch.isEmpty()) {
+                    try (Response r = client.newCall(authRequest(BASE_URL + "/repos/" + repo).build()).execute()) {
+                        if (r.isSuccessful() && r.body() != null) {
+                            targetBranch = new JSONObject(r.body().string()).optString("default_branch", "main");
+                        } else {
+                            targetBranch = "main";
+                        }
+                    }
+                }
+
+                // 3. Get current HEAD commit SHA
+                String headCommitSha;
+                Request refReq = authRequest(BASE_URL + "/repos/" + repo + "/git/ref/heads/" + encodePath(targetBranch)).build();
+                try (Response refResp = client.newCall(refReq).execute()) {
+                    String refStr = refResp.body() != null ? refResp.body().string() : "";
+                    if (!refResp.isSuccessful()) {
+                        postError(cb, "Ошибка чтения ветки " + targetBranch + " (" + refResp.code() + ")");
+                        return;
+                    }
+                    headCommitSha = new JSONObject(refStr).getJSONObject("object").getString("sha");
+                }
+
+                // 4. Get base tree SHA from HEAD commit
+                String baseTreeSha;
+                Request commitGetReq = authRequest(BASE_URL + "/repos/" + repo + "/git/commits/" + headCommitSha).build();
+                try (Response cResp = client.newCall(commitGetReq).execute()) {
+                    String cStr = cResp.body() != null ? cResp.body().string() : "";
+                    if (!cResp.isSuccessful()) {
+                        postError(cb, "Ошибка чтения коммита (" + cResp.code() + ")");
+                        return;
+                    }
+                    baseTreeSha = new JSONObject(cStr).getJSONObject("tree").getString("sha");
+                }
+
+                // 5. Create new tree with the uploaded blob
+                JSONObject treeEntry = new JSONObject();
+                treeEntry.put("path", path);
+                treeEntry.put("mode", "100644");
+                treeEntry.put("type", "blob");
+                treeEntry.put("sha", blobSha);
+
+                JSONArray treeArr = new JSONArray();
+                treeArr.put(treeEntry);
+
+                JSONObject treePayload = new JSONObject();
+                treePayload.put("base_tree", baseTreeSha);
+                treePayload.put("tree", treeArr);
+
+                String newTreeSha;
+                Request treePostReq = authRequest(BASE_URL + "/repos/" + repo + "/git/trees")
+                        .post(RequestBody.create(treePayload.toString(), JSON_TYPE))
+                        .build();
+                try (Response tResp = client.newCall(treePostReq).execute()) {
+                    String tStr = tResp.body() != null ? tResp.body().string() : "";
+                    if (!tResp.isSuccessful()) {
+                        postError(cb, "Ошибка создания дерева (" + tResp.code() + ")");
+                        return;
+                    }
+                    newTreeSha = new JSONObject(tStr).getString("sha");
+                }
+
+                // 6. Create new commit
+                JSONArray parents = new JSONArray();
+                parents.put(headCommitSha);
+
+                JSONObject commitPayload = new JSONObject();
+                commitPayload.put("message", (message == null || message.isEmpty()) ? "Upload " + path : message);
+                commitPayload.put("tree", newTreeSha);
+                commitPayload.put("parents", parents);
+
+                String newCommitSha;
+                Request commitPostReq = authRequest(BASE_URL + "/repos/" + repo + "/git/commits")
+                        .post(RequestBody.create(commitPayload.toString(), JSON_TYPE))
+                        .build();
+                try (Response cpResp = client.newCall(commitPostReq).execute()) {
+                    String cpStr = cpResp.body() != null ? cpResp.body().string() : "";
+                    if (!cpResp.isSuccessful()) {
+                        postError(cb, "Ошибка создания коммита (" + cpResp.code() + ")");
+                        return;
+                    }
+                    newCommitSha = new JSONObject(cpStr).getString("sha");
+                }
+
+                // 7. Update branch ref
+                JSONObject refUpdate = new JSONObject();
+                refUpdate.put("sha", newCommitSha);
+                refUpdate.put("force", false);
+
+                Request refPatchReq = authRequest(BASE_URL + "/repos/" + repo + "/git/refs/heads/" + encodePath(targetBranch))
+                        .patch(RequestBody.create(refUpdate.toString(), JSON_TYPE))
+                        .build();
+                try (Response rpResp = client.newCall(refPatchReq).execute()) {
+                    if (!rpResp.isSuccessful()) {
+                        postError(cb, "Ошибка обновления ветки (" + rpResp.code() + ")");
+                        return;
+                    }
+                }
+
+                postSuccess(cb, blobSha);
+            } catch (Exception e) {
+                postError(cb, "Ошибка потоковой загрузки: " + e.getMessage());
+            } finally {
+                if (tempJson != null && tempJson.exists()) {
+                    tempJson.delete();
+                }
             }
         }).start();
     }
