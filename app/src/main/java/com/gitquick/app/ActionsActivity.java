@@ -30,7 +30,9 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ArrayAdapter;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -388,6 +390,7 @@ public class ActionsActivity extends AppCompatActivity {
                     wfChecks.get(k).setText(isSel ? "✓" : "○");
                     wfChecks.get(k).setTextColor(isSel ? Color.parseColor("#60A5FA") : getColor(R.color.text_secondary));
                 }
+                syncWhisperUi.run();
             });
 
             container.addView(card);
@@ -463,6 +466,114 @@ public class ActionsActivity extends AppCompatActivity {
         etInputs.setTextSize(12f);
         etInputs.setSingleLine(true);
         container.addView(etInputs);
+
+        // Whisper preset UI (shown automatically when whisper workflow is selected)
+        final LinearLayout whisperBox = new LinearLayout(this);
+        whisperBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wbLp.topMargin = (int) (10 * d);
+        whisperBox.setLayoutParams(wbLp);
+        whisperBox.setPadding((int) (12 * d), (int) (10 * d), (int) (12 * d), (int) (10 * d));
+        GradientDrawable wbBg = new GradientDrawable();
+        wbBg.setCornerRadius(10 * d);
+        wbBg.setColor(getColor(R.color.bg_card));
+        wbBg.setStroke((int) (1 * d), getColor(R.color.bg_card_stroke));
+        whisperBox.setBackground(wbBg);
+
+        TextView tvWhisperTitle = new TextView(this);
+        tvWhisperTitle.setText("Пресет Whisper (автозаполнение inputs)");
+        tvWhisperTitle.setTextSize(12f);
+        tvWhisperTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tvWhisperTitle.setTextColor(getColor(R.color.text_primary));
+        whisperBox.addView(tvWhisperTitle);
+
+        final EditText etSurahs = new EditText(this);
+        etSurahs.setHint("Суры: all, 100-114 или 3,19,106");
+        etSurahs.setText("100-114");
+        etSurahs.setTextSize(12f);
+        etSurahs.setSingleLine(true);
+        whisperBox.addView(etSurahs);
+
+        LinearLayout modelRow = new LinearLayout(this);
+        modelRow.setOrientation(LinearLayout.HORIZONTAL);
+        modelRow.setGravity(Gravity.CENTER_VERTICAL);
+        modelRow.setPadding(0, (int) (6 * d), 0, (int) (4 * d));
+
+        TextView tvModelLbl = new TextView(this);
+        tvModelLbl.setText("Модель:");
+        tvModelLbl.setTextSize(12f);
+        tvModelLbl.setTextColor(getColor(R.color.text_secondary));
+        tvModelLbl.setPadding(0, 0, (int) (8 * d), 0);
+        modelRow.addView(tvModelLbl);
+
+        final Spinner spModel = new Spinner(this);
+        String[] models = {"small", "base", "medium"};
+        ArrayAdapter<String> modelAdapter = new ArrayAdapter<>(
+                this, android.R.layout.simple_spinner_dropdown_item, models);
+        spModel.setAdapter(modelAdapter);
+        spModel.setSelection(0);
+        modelRow.addView(spModel);
+        whisperBox.addView(modelRow);
+
+        final CheckBox cbPublish = new CheckBox(this);
+        cbPublish.setText("Публиковать в audio-latest и ветку audio (publish)");
+        cbPublish.setChecked(true);
+        cbPublish.setTextSize(12f);
+        whisperBox.addView(cbPublish);
+
+        final Runnable syncWhisperUi = () -> {
+            GitHubApi.WorkflowItem curWf = selectableWorkflows.get(selectedWfIndex[0]);
+            String hay = ((curWf.name == null ? "" : curWf.name) + " " + (curWf.path == null ? "" : curWf.path)).toLowerCase(Locale.ROOT);
+            boolean isWhisper = hay.contains("whisper");
+            whisperBox.setVisibility(isWhisper ? View.VISIBLE : View.GONE);
+            if (isWhisper) {
+                String surahs = etSurahs.getText().toString().trim();
+                if (surahs.isEmpty()) surahs = "all";
+                String model = (String) spModel.getSelectedItem();
+                boolean pub = cbPublish.isChecked();
+                JSONObject preset = new JSONObject();
+                try {
+                    preset.put("surahs", surahs);
+                    preset.put("model", model);
+                    preset.put("publish", pub ? "true" : "false");
+                } catch (Exception ignored) {}
+                etInputs.setText(preset.toString());
+            }
+        };
+
+        android.text.TextWatcher whisperWatcher = new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (whisperBox.getVisibility() == View.VISIBLE) {
+                    String surahs = s.toString().trim();
+                    if (surahs.isEmpty()) surahs = "all";
+                    String model = (String) spModel.getSelectedItem();
+                    boolean pub = cbPublish.isChecked();
+                    JSONObject preset = new JSONObject();
+                    try {
+                        preset.put("surahs", surahs);
+                        preset.put("model", model);
+                        preset.put("publish", pub ? "true" : "false");
+                    } catch (Exception ignored) {}
+                    etInputs.setText(preset.toString());
+                }
+            }
+            @Override public void afterTextChanged(android.text.Editable s) {}
+        };
+        etSurahs.addTextChangedListener(whisperWatcher);
+        spModel.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                if (whisperBox.getVisibility() == View.VISIBLE) syncWhisperUi.run();
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
+        cbPublish.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (whisperBox.getVisibility() == View.VISIBLE) syncWhisperUi.run();
+        });
+
+        container.addView(whisperBox);
+        syncWhisperUi.run();
 
         new AlertDialog.Builder(this)
                 .setTitle("Запуск workflow вручную")
