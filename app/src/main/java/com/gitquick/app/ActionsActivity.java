@@ -565,12 +565,12 @@ public class ActionsActivity extends AppCompatActivity {
         etSurahs.addTextChangedListener(whisperWatcher);
         spModel.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
-                if (whisperBox.getVisibility() == View.VISIBLE) syncWhisperUi.run();
+                if (whisperBox.getVisibility() == View.VISIBLE && syncWhisperUiHolder[0] != null) syncWhisperUiHolder[0].run();
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
         });
         cbPublish.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (whisperBox.getVisibility() == View.VISIBLE) syncWhisperUi.run();
+            if (whisperBox.getVisibility() == View.VISIBLE && syncWhisperUiHolder[0] != null) syncWhisperUiHolder[0].run();
         });
 
         container.addView(whisperBox);
