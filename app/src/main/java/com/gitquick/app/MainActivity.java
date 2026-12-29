@@ -98,6 +98,8 @@ public class MainActivity extends AppCompatActivity {
     private static final String BUILD_CHANNEL_ID = "gitquick_build_channel_v5";
     private static final int REQ_POST_NOTIFICATIONS = 1042;
     private static final int REQ_STORAGE_LEGACY = 1043;
+    private static final long LARGE_FILE_THRESHOLD_BYTES = 15L * 1024L * 1024L;
+    private static final long MAX_GITHUB_FILE_BYTES = 100L * 1024L * 1024L;
 
     private PrefsManager prefs;
     private GitHubApi api;
@@ -2365,12 +2367,47 @@ public class MainActivity extends AppCompatActivity {
         }
         Uri uri = list.get(index);
         String name = getFileName(uri);
+        long fileSize = getFileSize(uri);
+        if (fileSize > MAX_GITHUB_FILE_BYTES) {
+            Toast.makeText(this, "Файл «" + name + "» больше 100 МБ (лимит GitHub). Для таких файлов используй Releases.", Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        String targetPath = currentPath.isEmpty() ? name : currentPath + "/" + name;
+        if (fileSize >= LARGE_FILE_THRESHOLD_BYTES) {
+            try {
+                InputStream in = getContentResolver().openInputStream(uri);
+                if (in == null) {
+                    Toast.makeText(this, "Не удалось открыть " + name, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                setLoading(true);
+                tvHeader.setText("Загрузка (" + formatSize(fileSize) + ") " + (index + 1) + "/" + list.size() + ": " + name);
+                api.uploadLargeFileStream(currentRepo, getCurrentRepoBranch(), targetPath, in, getCacheDir(), "Upload " + name, new GitHubApi.Callback<String>() {
+                    @Override
+                    public void onSuccess(String result) {
+                        setLoading(false);
+                        uploadUriListSequentially(list, index + 1, fromShare);
+                    }
+
+                    @Override
+                    public void onError(String error) {
+                        setLoading(false);
+                        updateUiState();
+                        Toast.makeText(MainActivity.this, error, Toast.LENGTH_LONG).show();
+                    }
+                });
+            } catch (Exception e) {
+                Toast.makeText(this, "Ошибка чтения " + name + ": " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+
         byte[] bytes = readUriBytes(uri);
         if (bytes == null) {
             Toast.makeText(this, "Не удалось прочитать " + name, Toast.LENGTH_SHORT).show();
             return;
         }
-        String targetPath = currentPath.isEmpty() ? name : currentPath + "/" + name;
         setLoading(true);
         tvHeader.setText("Загрузка " + (index + 1) + "/" + list.size() + ": " + name);
         api.uploadFile(currentRepo, targetPath, bytes, null, "Upload " + name, new GitHubApi.Callback<String>() {
@@ -2904,6 +2941,22 @@ public class MainActivity extends AppCompatActivity {
             }
         } catch (Exception ignored) {}
         return name;
+    }
+
+    private long getFileSize(Uri uri) {
+        long size = -1L;
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                if (idx >= 0 && !c.isNull(idx)) size = c.getLong(idx);
+            }
+        } catch (Exception ignored) {}
+        if (size < 0) {
+            try (android.content.res.AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+                if (afd != null) size = afd.getLength();
+            } catch (Exception ignored) {}
+        }
+        return size;
     }
 
     private byte[] readUriBytes(Uri uri) {
