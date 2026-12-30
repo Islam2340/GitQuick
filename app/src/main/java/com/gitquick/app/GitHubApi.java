@@ -256,6 +256,28 @@ public class GitHubApi {
         return sb.toString();
     }
 
+    public void getAuthenticatedUserLogin(Callback<String> cb) {
+        new Thread(() -> {
+            try {
+                Request req = authRequest(BASE_URL + "/user").build();
+                try (Response resp = client.newCall(req).execute()) {
+                    String body = resp.body() != null ? resp.body().string() : "";
+                    if (!resp.isSuccessful()) {
+                        postError(cb, "Ошибка проверки токена (" + resp.code() + ")");
+                        return;
+                    }
+                    JSONObject obj = new JSONObject(body);
+                    String login = obj.optString("login", "");
+                    String name = obj.optString("name", "");
+                    String display = !login.isEmpty() ? login : name;
+                    postSuccess(cb, display);
+                }
+            } catch (Exception e) {
+                postError(cb, "Ошибка сети: " + e.getMessage());
+            }
+        }).start();
+    }
+
     public void getRepos(Callback<List<RepoItem>> cb) {
         new Thread(() -> {
             try {
@@ -401,9 +423,16 @@ public class GitHubApi {
     }
 
     public void getFileContent(String repo, String path, Callback<FileData> cb) {
+        getFileContent(repo, path, null, cb);
+    }
+
+    public void getFileContent(String repo, String path, String ref, Callback<FileData> cb) {
         new Thread(() -> {
             try {
                 String url = BASE_URL + "/repos/" + repo + "/contents/" + encodePath(path);
+                if (ref != null && !ref.trim().isEmpty()) {
+                    url += "?ref=" + android.net.Uri.encode(ref.trim());
+                }
                 Request req = authRequest(url).build();
                 try (Response resp = client.newCall(req).execute()) {
                     String body = resp.body() != null ? resp.body().string() : "";
