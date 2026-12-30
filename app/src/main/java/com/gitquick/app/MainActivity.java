@@ -2635,7 +2635,7 @@ public class MainActivity extends AppCompatActivity {
                 .setTitle("Добавить аккаунт GitHub")
                 .setMessage("Создай Token с правами 'repo' и 'workflow' в настройках GitHub.")
                 .setView(box)
-                .setPositiveButton("Сохранить", (d, w) -> {
+                .setPositiveButton("Сохранить", (dlg, w) -> {
                     String rawToken = etToken.getText().toString().trim();
                     if (rawToken.isEmpty()) return;
                     String userLabel = etLabel.getText().toString().trim();
