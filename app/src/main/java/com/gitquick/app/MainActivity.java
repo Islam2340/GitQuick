@@ -2476,25 +2476,201 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showTokenDialog() {
-        EditText et = new EditText(this);
-        et.setHint("ghp_xxxxxxxxxxxx");
-        et.setText(prefs.getToken());
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-        et.setPadding(pad, pad, pad, pad);
+        showAccountsDialog();
+    }
+
+    private void showAccountsDialog() {
+        List<PrefsManager.Account> accounts = prefs.getAccounts();
+        String activeId = prefs.getActiveAccountId();
+
+        float d = getResources().getDisplayMetrics().density;
+        int pad = (int) (14 * d);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(pad, (int) (10 * d), pad, (int) (6 * d));
+
+        final AlertDialog[] dialogHolder = new AlertDialog[1];
+
+        if (accounts.isEmpty()) {
+            TextView tvEmpty = new TextView(this);
+            tvEmpty.setText("Сохранённых аккаунтов пока нет. Нажми «+ Добавить», чтобы вставить токен.");
+            tvEmpty.setTextSize(13f);
+            tvEmpty.setTextColor(getColor(R.color.text_secondary));
+            root.addView(tvEmpty);
+        } else {
+            for (PrefsManager.Account acc : accounts) {
+                boolean isActive = acc.id.equals(activeId);
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding((int) (12 * d), (int) (10 * d), (int) (8 * d), (int) (10 * d));
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rLp.bottomMargin = (int) (8 * d);
+                row.setLayoutParams(rLp);
+
+                GradientDrawable bg = new GradientDrawable();
+                bg.setCornerRadius(10 * d);
+                bg.setColor(isActive ? getColor(R.color.pill_build_bg) : getColor(R.color.bg_card));
+                bg.setStroke((int) ((isActive ? 1.5f : 1f) * d),
+                        isActive ? Color.parseColor("#2563EB") : getColor(R.color.bg_card_stroke));
+                row.setBackground(bg);
+
+                TextView tvCheck = new TextView(this);
+                tvCheck.setText(isActive ? "✓" : "○");
+                tvCheck.setTextSize(15f);
+                tvCheck.setTypeface(Typeface.DEFAULT_BOLD);
+                tvCheck.setTextColor(isActive ? Color.parseColor("#60A5FA") : getColor(R.color.text_secondary));
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams((int) (26 * d), ViewGroup.LayoutParams.WRAP_CONTENT);
+                tvCheck.setLayoutParams(cLp);
+
+                LinearLayout infoCol = new LinearLayout(this);
+                infoCol.setOrientation(LinearLayout.VERTICAL);
+                infoCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView tvLabel = new TextView(this);
+                tvLabel.setText(acc.label);
+                tvLabel.setTextSize(14f);
+                tvLabel.setTypeface(Typeface.DEFAULT_BOLD);
+                tvLabel.setTextColor(getColor(R.color.text_primary));
+
+                String masked = acc.token.length() > 8
+                        ? acc.token.substring(0, 4) + "..." + acc.token.substring(acc.token.length() - 4)
+                        : "••••";
+                TextView tvSub = new TextView(this);
+                tvSub.setText((isActive ? "Активен • " : "") + masked);
+                tvSub.setTextSize(11f);
+                tvSub.setTextColor(getColor(R.color.text_secondary));
+
+                infoCol.addView(tvLabel);
+                infoCol.addView(tvSub);
+
+                Button btnDel = new Button(this);
+                btnDel.setText("✕");
+                btnDel.setTextSize(12f);
+                btnDel.setTextColor(Color.parseColor("#EF4444"));
+                btnDel.setBackgroundColor(Color.TRANSPARENT);
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams((int) (36 * d), (int) (36 * d));
+                btnDel.setLayoutParams(dLp);
+                btnDel.setOnClickListener(v -> {
+                    new AlertDialog.Builder(this)
+                            .setTitle("Удалить аккаунт?")
+                            .setMessage(acc.label)
+                            .setPositiveButton("Удалить", (d2, w2) -> {
+                                prefs.removeAccount(acc.id);
+                                if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                                if (prefs.hasToken()) {
+                                    api = new GitHubApi(prefs.getToken());
+                                    currentRepo = null;
+                                    currentPath = "";
+                                    loadRepos();
+                                } else {
+                                    api = null;
+                                    rows.clear();
+                                    adapter.notifyDataSetChanged();
+                                    updateUiState();
+                                }
+                                showAccountsDialog();
+                            })
+                            .setNegativeButton("Отмена", null)
+                            .show();
+                });
+
+                row.setOnClickListener(v -> {
+                    if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                    prefs.switchAccount(acc.id);
+                    api = new GitHubApi(prefs.getToken());
+                    currentRepo = null;
+                    currentPath = "";
+                    allRepoFiles.clear();
+                    fileSearchActive = false;
+                    Toast.makeText(this, "Аккаунт: " + acc.label, Toast.LENGTH_SHORT).show();
+                    loadRepos();
+                    if (notifyOnBuildDone) scheduleBuildCheck(1000);
+                });
+
+                row.addView(tvCheck);
+                row.addView(infoCol);
+                row.addView(btnDel);
+                root.addView(row);
+            }
+        }
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Аккаунты GitHub")
+                .setView(root)
+                .setPositiveButton("+ Добавить", (d, w) -> showAddAccountDialog())
+                .setNegativeButton("Закрыть", null)
+                .create();
+        dialogHolder[0] = dialog;
+        dialog.show();
+    }
+
+    private void showAddAccountDialog() {
+        float d = getResources().getDisplayMetrics().density;
+        int pad = (int) (16 * d);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, (int) (10 * d), pad, (int) (4 * d));
+
+        EditText etLabel = new EditText(this);
+        etLabel.setHint("Название (необязательно, подтянется логин)");
+        etLabel.setSingleLine(true);
+
+        EditText etToken = new EditText(this);
+        etToken.setHint("ghp_xxxxxxxxxxxx или github_pat_...");
+        etToken.setSingleLine(true);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tLp.topMargin = (int) (8 * d);
+        etToken.setLayoutParams(tLp);
+
+        box.addView(etLabel);
+        box.addView(etToken);
 
         new AlertDialog.Builder(this)
-                .setTitle("GitHub Personal Access Token")
-                .setMessage("Создай Classic Token с правами 'repo' и 'workflow' в настройках GitHub.")
-                .setView(et)
+                .setTitle("Добавить аккаунт GitHub")
+                .setMessage("Создай Token с правами 'repo' и 'workflow' в настройках GitHub.")
+                .setView(box)
                 .setPositiveButton("Сохранить", (d, w) -> {
-                    String t = et.getText().toString().trim();
-                    if (!t.isEmpty()) {
-                        prefs.saveToken(t);
-                        api = new GitHubApi(t);
-                        currentRepo = null;
-                        currentPath = "";
-                        loadRepos();
-                    }
+                    String rawToken = etToken.getText().toString().trim();
+                    if (rawToken.isEmpty()) return;
+                    String userLabel = etLabel.getText().toString().trim();
+
+                    setLoading(true);
+                    GitHubApi probeApi = new GitHubApi(rawToken);
+                    probeApi.getAuthenticatedUserLogin(new GitHubApi.Callback<String>() {
+                        @Override
+                        public void onSuccess(String login) {
+                            setLoading(false);
+                            String finalLabel = !userLabel.isEmpty()
+                                    ? userLabel
+                                    : (login != null && !login.isEmpty() ? "@" + login : "GitHub");
+                            prefs.addOrSwitchAccount(finalLabel, rawToken);
+                            api = new GitHubApi(prefs.getToken());
+                            currentRepo = null;
+                            currentPath = "";
+                            allRepoFiles.clear();
+                            fileSearchActive = false;
+                            Toast.makeText(MainActivity.this, "Аккаунт подключён: " + finalLabel, Toast.LENGTH_SHORT).show();
+                            loadRepos();
+                        }
+
+                        @Override
+                        public void onError(String error) {
+                            setLoading(false);
+                            String finalLabel = !userLabel.isEmpty() ? userLabel : "GitHub";
+                            prefs.addOrSwitchAccount(finalLabel, rawToken);
+                            api = new GitHubApi(prefs.getToken());
+                            currentRepo = null;
+                            currentPath = "";
+                            Toast.makeText(MainActivity.this, "Сохранён (проверка: " + error + ")", Toast.LENGTH_LONG).show();
+                            loadRepos();
+                        }
+                    });
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
