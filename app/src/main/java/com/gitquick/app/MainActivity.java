@@ -95,7 +95,7 @@ import java.util.zip.ZipInputStream;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final String BUILD_CHANNEL_ID = "gitquick_build_channel_v5";
+    private static final String BUILD_CHANNEL_ID = "gitquick_build_channel_sys_v6";
     private static final int REQ_POST_NOTIFICATIONS = 1042;
     private static final int REQ_STORAGE_LEGACY = 1043;
     private static final long LARGE_FILE_THRESHOLD_BYTES = 15L * 1024L * 1024L;
@@ -350,6 +350,7 @@ public class MainActivity extends AppCompatActivity {
                 loadRepos();
             }
             if (notifyOnBuildDone) {
+                BuildMonitorService.start(this);
                 scheduleBuildCheck(1000);
             }
         }
@@ -1254,23 +1255,15 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private Uri getPleasantSoundUri() {
-        int rawId = getResources().getIdentifier("build_done", "raw", getPackageName());
-        if (rawId != 0) {
-            return Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + getPackageName() + "/" + rawId);
-        }
-        return RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-    }
-
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
                     BUILD_CHANNEL_ID,
-                    "Статус сборок GitQuick",
+                    "Готовность сборок GitQuick",
                     NotificationManager.IMPORTANCE_DEFAULT
             );
-            channel.setDescription("Уведомление и мягкий однотонный сигнал о готовности APK");
-            Uri soundUri = getPleasantSoundUri();
+            channel.setDescription("Системное уведомление о завершении сборки");
+            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
             if (soundUri != null) {
                 AudioAttributes attrs = new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_NOTIFICATION)
@@ -1283,25 +1276,6 @@ public class MainActivity extends AppCompatActivity {
                 nm.createNotificationChannel(channel);
             }
         }
-    }
-
-    private void playPleasantChime() {
-        try {
-            int rawId = getResources().getIdentifier("build_done", "raw", getPackageName());
-            if (rawId != 0) {
-                MediaPlayer mp = MediaPlayer.create(this, rawId);
-                if (mp != null) {
-                    mp.setOnCompletionListener(MediaPlayer::release);
-                    mp.start();
-                    return;
-                }
-            }
-            Uri fallback = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-            if (fallback != null) {
-                Ringtone r = RingtoneManager.getRingtone(getApplicationContext(), fallback);
-                if (r != null) r.play();
-            }
-        } catch (Exception ignored) {}
     }
 
     private void updateNotifyButtonIcon() {
@@ -1332,14 +1306,15 @@ public class MainActivity extends AppCompatActivity {
             notifyOnBuildDone = true;
             prefs.saveNotifyBuildDone(true);
             updateNotifyButtonIcon();
-            playPleasantChime();
-            Toast.makeText(this, "Уведомления о сборках включены для всех репозиториев", Toast.LENGTH_SHORT).show();
+            BuildMonitorService.start(this);
+            Toast.makeText(this, "Фоновые уведомления о сборках включены", Toast.LENGTH_SHORT).show();
             scheduleBuildCheck(1000);
         } else {
             notifyOnBuildDone = false;
             watchedRunId = -1L;
             prefs.saveNotifyBuildDone(false);
             updateNotifyButtonIcon();
+            BuildMonitorService.stop(this);
             Toast.makeText(this, "Уведомления о сборках выключены", Toast.LENGTH_SHORT).show();
         }
     }
@@ -1352,8 +1327,8 @@ public class MainActivity extends AppCompatActivity {
                 notifyOnBuildDone = true;
                 prefs.saveNotifyBuildDone(true);
                 updateNotifyButtonIcon();
-                playPleasantChime();
-                Toast.makeText(this, "Уведомления о сборках включены для всех репозиториев", Toast.LENGTH_SHORT).show();
+                BuildMonitorService.start(this);
+                Toast.makeText(this, "Фоновые уведомления о сборках включены", Toast.LENGTH_SHORT).show();
                 scheduleBuildCheck(1000);
             } else {
                 Toast.makeText(this, "Разрешение на уведомления не выдано", Toast.LENGTH_SHORT).show();
@@ -1367,7 +1342,6 @@ public class MainActivity extends AppCompatActivity {
 
     private void sendBuildFinishedNotification(String repoName, GitHubApi.WorkflowRun run) {
         boolean isSuccess = "success".equals(run.conclusion);
-        playPleasantChime();
 
         String title = isSuccess
                 ? "APK готов: " + repoName
@@ -1392,7 +1366,7 @@ public class MainActivity extends AppCompatActivity {
         }
         Bitmap largeIcon = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
 
-        Uri soundUri = getPleasantSoundUri();
+        Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, BUILD_CHANNEL_ID)
                 .setSmallIcon(smallIconRes)
                 .setLargeIcon(largeIcon)
@@ -1769,10 +1743,7 @@ public class MainActivity extends AppCompatActivity {
                     }
                     scheduleBuildCheck(5000);
                 } else {
-                    if (notifyOnBuildDone && latest.id != lastNotifiedRunId && (watchedRunId == latest.id || watchedRunId == -1L)) {
-                        lastNotifiedRunId = latest.id;
-                        sendBuildFinishedNotification(targetRepo, latest);
-                    }
+                    // Фоновое уведомление отправляет BuildMonitorService
                     if (targetRepo.equals(currentRepo)) {
                         pbBuild.setVisibility(View.GONE);
                         if ("success".equals(latest.conclusion)) {
