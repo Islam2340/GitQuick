@@ -1097,10 +1097,7 @@ public class ActionsActivity extends AppCompatActivity {
             @Override
             public void onSuccess(List<GitHubApi.ArtifactItem> artifacts) {
                 if (artifacts.isEmpty()) {
-                    progressBar.setVisibility(View.GONE);
-                    Toast.makeText(ActionsActivity.this,
-                            "Артефакты не найдены (возможно, REPORT_WHISPER.txt не был загружен в артефакты)",
-                            Toast.LENGTH_LONG).show();
+                    tryLoadWhisperReportFromBranch(run.id, "audio");
                     return;
                 }
                 findWhisperReportInArtifacts(artifacts, 0, run.id);
@@ -1108,16 +1105,37 @@ public class ActionsActivity extends AppCompatActivity {
 
             @Override
             public void onError(String error) {
+                tryLoadWhisperReportFromBranch(run.id, "audio");
+            }
+        });
+    }
+
+    private void tryLoadWhisperReportFromBranch(long runId, String branch) {
+        api.getFileContent(repo, "REPORT_WHISPER.txt", branch, new GitHubApi.Callback<GitHubApi.FileData>() {
+            @Override
+            public void onSuccess(GitHubApi.FileData data) {
                 progressBar.setVisibility(View.GONE);
-                Toast.makeText(ActionsActivity.this, "Не удалось получить артефакты: " + error, Toast.LENGTH_LONG).show();
+                String text = data != null && data.text != null ? data.text : "";
+                showTextReportDialog("Отчёт Whisper (ветка " + branch + ")", text);
+            }
+
+            @Override
+            public void onError(String error) {
+                if ("audio".equals(branch)) {
+                    tryLoadWhisperReportFromBranch(runId, "main");
+                } else {
+                    progressBar.setVisibility(View.GONE);
+                    Toast.makeText(ActionsActivity.this,
+                            "REPORT_WHISPER.txt не найден ни в артефактах сборки #" + runId + ", ни в ветках audio/main",
+                            Toast.LENGTH_LONG).show();
+                }
             }
         });
     }
 
     private void findWhisperReportInArtifacts(List<GitHubApi.ArtifactItem> artifacts, int index, long runId) {
         if (index >= artifacts.size()) {
-            progressBar.setVisibility(View.GONE);
-            Toast.makeText(ActionsActivity.this, "REPORT_WHISPER.txt не найден в артефактах сборки #" + runId, Toast.LENGTH_LONG).show();
+            tryLoadWhisperReportFromBranch(runId, "audio");
             return;
         }
         GitHubApi.ArtifactItem art = artifacts.get(index);
