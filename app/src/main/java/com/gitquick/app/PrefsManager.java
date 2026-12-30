@@ -24,6 +24,7 @@ public class PrefsManager {
     private static final String KEY_PINNED_REPOS = "pinned_repos";
     private static final String KEY_THEME_MODE = "theme_mode";
     private static final String KEY_NOTIFY_BUILD_DONE = "notify_build_done";
+    private static final String KEY_LAST_NOTIFIED_RUN_ID = "last_notified_run_id";
 
     public static class Account {
         public final String id;
@@ -246,5 +247,13 @@ public class PrefsManager {
 
     public void saveNotifyBuildDone(boolean enabled) {
         prefs.edit().putBoolean(KEY_NOTIFY_BUILD_DONE, enabled).apply();
+    }
+
+    public long getLastNotifiedRunId() {
+        return prefs.getLong(KEY_LAST_NOTIFIED_RUN_ID, -1L);
+    }
+
+    public void saveLastNotifiedRunId(long runId) {
+        prefs.edit().putLong(KEY_LAST_NOTIFIED_RUN_ID, runId).apply();
     }
 }
