@@ -453,7 +453,7 @@ public class MainActivity extends AppCompatActivity {
         new AlertDialog.Builder(this)
                 .setTitle("Переименовать репозиторий")
                 .setView(et)
-                .setPositiveButton("Сохранить", (d, w) -> {
+                .setPositiveButton("Сохранить", (dlg, w) -> {
                     String newShortName = et.getText().toString().trim().replace(" ", "-");
                     if (newShortName.isEmpty() || newShortName.equals(oldShortName)) return;
 
@@ -2601,7 +2601,7 @@ public class MainActivity extends AppCompatActivity {
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Аккаунты GitHub")
                 .setView(root)
-                .setPositiveButton("+ Добавить", (d, w) -> showAddAccountDialog())
+                .setPositiveButton("+ Добавить", (dlg, w) -> showAddAccountDialog())
                 .setNegativeButton("Закрыть", null)
                 .create();
         dialogHolder[0] = dialog;
