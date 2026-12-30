@@ -47,11 +47,13 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -1089,6 +1091,106 @@ public class ActionsActivity extends AppCompatActivity {
         });
     }
 
+    private void showWhisperReportDialog(GitHubApi.WorkflowRun run) {
+        progressBar.setVisibility(View.VISIBLE);
+        api.getArtifacts(repo, run.id, new GitHubApi.Callback<List<GitHubApi.ArtifactItem>>() {
+            @Override
+            public void onSuccess(List<GitHubApi.ArtifactItem> artifacts) {
+                if (artifacts.isEmpty()) {
+                    progressBar.setVisibility(View.GONE);
+                    Toast.makeText(ActionsActivity.this,
+                            "Артефакты не найдены (возможно, REPORT_WHISPER.txt не был загружен в артефакты)",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                findWhisperReportInArtifacts(artifacts, 0, run.id);
+            }
+
+            @Override
+            public void onError(String error) {
+                progressBar.setVisibility(View.GONE);
+                Toast.makeText(ActionsActivity.this, "Не удалось получить артефакты: " + error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void findWhisperReportInArtifacts(List<GitHubApi.ArtifactItem> artifacts, int index, long runId) {
+        if (index >= artifacts.size()) {
+            progressBar.setVisibility(View.GONE);
+            Toast.makeText(ActionsActivity.this, "REPORT_WHISPER.txt не найден в артефактах сборки #" + runId, Toast.LENGTH_LONG).show();
+            return;
+        }
+        GitHubApi.ArtifactItem art = artifacts.get(index);
+        File zipFile = new File(getCacheDir(), "report_art_" + runId + "_" + art.id + ".zip");
+        api.downloadArtifact(art.downloadUrl, zipFile, new GitHubApi.Callback<File>() {
+            @Override
+            public void onSuccess(File file) {
+                String reportText = extractTextFileFromZip(file, "report_whisper.txt");
+                file.delete();
+                if (reportText != null) {
+                    progressBar.setVisibility(View.GONE);
+                    showTextReportDialog("Отчёт Whisper #" + runId, reportText);
+                } else {
+                    findWhisperReportInArtifacts(artifacts, index + 1, runId);
+                }
+            }
+
+            @Override
+            public void onError(String error) {
+                findWhisperReportInArtifacts(artifacts, index + 1, runId);
+            }
+        });
+    }
+
+    private String extractTextFileFromZip(File zipFile, String targetNameLower) {
+        try (ZipInputStream zis = new ZipInputStream(new FileInputStream(zipFile))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String name = entry.getName();
+                String baseName = name.contains("/") ? name.substring(name.lastIndexOf('/') + 1) : name;
+                if (!entry.isDirectory() && baseName.toLowerCase(Locale.ROOT).equals(targetNameLower)) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int len;
+                    while ((len = zis.read(buf)) != -1) {
+                        baos.write(buf, 0, len);
+                    }
+                    zis.closeEntry();
+                    return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                }
+                zis.closeEntry();
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private void showTextReportDialog(String title, String content) {
+        ScrollView sv = new ScrollView(this);
+        TextView tv = new TextView(this);
+        float d = getResources().getDisplayMetrics().density;
+        int pad = (int) (16 * d);
+        tv.setPadding(pad, (int) (12 * d), pad, (int) (12 * d));
+        tv.setText(content.trim().isEmpty() ? "(пустой отчёт)" : content.trim());
+        tv.setTextSize(12f);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        tv.setTextColor(getColor(R.color.text_primary));
+        sv.addView(tv);
+
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(sv)
+                .setPositiveButton("Копировать", (d1, w1) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("Whisper Report", content));
+                        Toast.makeText(ActionsActivity.this, "Отчёт скопирован", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
     private void confirmDeleteWorkflowRun(GitHubApi.WorkflowRun run) {
         new AlertDialog.Builder(this)
                 .setTitle("Удалить запуск #" + run.id + "?")
@@ -1802,6 +1904,7 @@ public class ActionsActivity extends AppCompatActivity {
                 }
                 if ("success".equals(r.conclusion)) {
                     String[] options = {
+                            "Отчёт Whisper (REPORT_WHISPER.txt)",
                             "Выбрать несколько для удаления",
                             "Сохранить APK в Downloads",
                             "Выбрать папку...",
@@ -1812,12 +1915,13 @@ public class ActionsActivity extends AppCompatActivity {
                     new AlertDialog.Builder(ActionsActivity.this)
                             .setTitle("Сборка #" + r.id)
                             .setItems(options, (d, which) -> {
-                                if (which == 0) enterSelectionMode(r);
-                                else if (which == 1) downloadApkAndSave(r, true);
-                                else if (which == 2) downloadApkAndSave(r, false);
-                                else if (which == 3) promptRevertToPreviousCommit(r);
-                                else if (which == 4) confirmDeleteWorkflowRun(r);
-                                else if (which == 5) openStorageManagerDialog();
+                                if (which == 0) showWhisperReportDialog(r);
+                                else if (which == 1) enterSelectionMode(r);
+                                else if (which == 2) downloadApkAndSave(r, true);
+                                else if (which == 3) downloadApkAndSave(r, false);
+                                else if (which == 4) promptRevertToPreviousCommit(r);
+                                else if (which == 5) confirmDeleteWorkflowRun(r);
+                                else if (which == 6) openStorageManagerDialog();
                             })
                             .show();
                     return true;
