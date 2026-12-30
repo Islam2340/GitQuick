@@ -17,6 +17,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
@@ -41,6 +42,7 @@ public class BuildMonitorService extends Service {
     private long watchedRunId = -1L;
     private int nextAlertId = 300;
     private boolean isRunning = false;
+    private PowerManager.WakeLock pollWakeLock;
 
     private final Runnable pollRunnable = this::pollOnce;
 
@@ -58,6 +60,7 @@ public class BuildMonitorService extends Service {
     public void onCreate() {
         super.onCreate();
         prefs = new PrefsManager(this);
+        lastNotifiedRunId = prefs.getLastNotifiedRunId();
         createChannels();
     }
 
@@ -94,7 +97,31 @@ public class BuildMonitorService extends Service {
     public void onDestroy() {
         isRunning = false;
         handler.removeCallbacks(pollRunnable);
+        releaseWakeLock();
         super.onDestroy();
+    }
+
+    private void acquireShortWakeLock() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                if (pollWakeLock == null) {
+                    pollWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GitQuick:BuildPoll");
+                    pollWakeLock.setReferenceCounted(false);
+                }
+                if (!pollWakeLock.isHeld()) {
+                    pollWakeLock.acquire(15000L);
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (pollWakeLock != null && pollWakeLock.isHeld()) {
+                pollWakeLock.release();
+            }
+        } catch (Exception ignored) {}
     }
 
     @Nullable
@@ -183,10 +210,12 @@ public class BuildMonitorService extends Service {
             return;
         }
 
+        acquireShortWakeLock();
         GitHubApi api = new GitHubApi(prefs.getToken());
         api.getWorkflowRuns(repo, new GitHubApi.Callback<List<GitHubApi.WorkflowRun>>() {
             @Override
             public void onSuccess(List<GitHubApi.WorkflowRun> runs) {
+                releaseWakeLock();
                 if (!isRunning) return;
                 if (runs == null || runs.isEmpty()) {
                     updateForegroundText(repo + " • нет сборок");
@@ -200,12 +229,16 @@ public class BuildMonitorService extends Service {
                     updateForegroundText("Идёт сборка: " + repo);
                     handler.postDelayed(pollRunnable, POLL_RUNNING_MS);
                 } else {
-                    if (watchedRunId == latest.id && latest.id != lastNotifiedRunId) {
+                    boolean shouldNotify = latest.id != lastNotifiedRunId
+                            && (watchedRunId == latest.id || lastNotifiedRunId != -1L);
+                    if (shouldNotify) {
                         lastNotifiedRunId = latest.id;
+                        prefs.saveLastNotifiedRunId(latest.id);
                         watchedRunId = -1L;
                         sendFinishedAlert(repo, latest);
                     } else if (lastNotifiedRunId == -1L) {
                         lastNotifiedRunId = latest.id;
+                        prefs.saveLastNotifiedRunId(latest.id);
                     }
                     updateForegroundText(repo + " • ожидание новой сборки");
                     handler.postDelayed(pollRunnable, POLL_IDLE_MS);
@@ -214,6 +247,7 @@ public class BuildMonitorService extends Service {
 
             @Override
             public void onError(String error) {
+                releaseWakeLock();
                 if (!isRunning) return;
                 handler.postDelayed(pollRunnable, POLL_IDLE_MS);
             }
